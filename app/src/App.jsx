@@ -3562,10 +3562,10 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
 const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:7.8pt;margin-top:2px}
 .reg td{padding:2.5px 4px;border-bottom:1px solid #EFEDE8;vertical-align:top}
 .reg .reg-f{width:24%;color:#8D939B;font-size:7pt;white-space:nowrap}`;
-function registroHTML(texto, esc, { compacto } = {}) {
+function registroHTML(texto, esc) {
   const entradas = leerRegistro(texto);
   if (!entradas.length) return "";
-  return `<table class="reg${compacto ? " reg-c" : ""}">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}${compacto ? " · " : "<br>"}${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
+  return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}<br>${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 }
 
 /* Lista de materiales que hacen falta: del kardex (aunque no haya
@@ -11966,22 +11966,31 @@ async function generarPDF(html, { onProgreso } = {}) {
          hojas salían en negro), así que un bloque largo se captura en tramos
          de hasta 4 hojas y cada tramo se corta en sus hojas. */
     const ESCALA = 2;
+    const ENTERO = ".det, .entero";   // una orden completa: se pasa entera a la hoja siguiente
     const NO_CORTAR = ".nocorte, figure, tr, .rep, .firma, .dl, h3, h4";
     const capturar = async (el) => {
       const ancho = el.offsetWidth;
       const altoTotal = el.scrollHeight;
       const hojaCss = (altoPag - margen * 2) * (ancho / anchoUtil);
       const arriba = el.getBoundingClientRect().top;
-      const bloques = [...el.querySelectorAll(NO_CORTAR)].map((n) => {
+      const medir = (sel) => [...el.querySelectorAll(sel)].map((n) => {
         const r = n.getBoundingClientRect();
         return [r.top - arriba, r.bottom - arriba];
-      }).filter(([t, b]) => b - t > 0 && b - t < hojaCss * 0.9);
+      }).filter(([t, b]) => b - t > 0 && b - t < hojaCss * 0.95);
+      const enteros = medir(ENTERO);
+      const bloques = medir(NO_CORTAR);
       const cortes = [0];
       while (altoTotal - cortes[cortes.length - 1] > hojaCss) {
         const y = cortes[cortes.length - 1];
         let fin = y + hojaCss;
-        const chocan = bloques.filter(([t, b]) => t < fin && b > fin && t > y + hojaCss * 0.25);
-        if (chocan.length) fin = Math.min(...chocan.map(([t]) => t));
+        // Primero se intenta no partir una orden: el corte sube a su inicio
+        const ordenes = enteros.filter(([t, b]) => t < fin && b > fin && t > y + 2);
+        if (ordenes.length) fin = Math.min(...ordenes.map(([t]) => t));
+        else {
+          // Orden más alta que una hoja: al menos no partir fotos, filas ni firmas
+          const chocan = bloques.filter(([t, b]) => t < fin && b > fin && t > y + hojaCss * 0.25);
+          if (chocan.length) fin = Math.min(...chocan.map(([t]) => t));
+        }
         cortes.push(Math.floor(fin));
       }
       cortes.push(altoTotal);
@@ -12198,7 +12207,7 @@ function construirReporteHTML(items, data, meta) {
     const materiales = (a.materiales || []).map((m) =>
       `<tr><td>${esc(m.nombre)}</td><td class="c">${m.cantidad} ${esc(m.unidad)}</td><td class="r">${money(m.cantidad * m.costoUnitario)}</td></tr>`).join("");
 
-    return `<section class="pagina">${i === 0 ? "<h2>2. Detalle de cada orden</h2>" : ""}<div class="det">
+    return `<div class="det">
       <div class="det-h">
         <div><span class="tag" style="background:${tipoMeta(a.tipo).color}">${esc(tipoMeta(a.tipo).label)}</span>
              <b class="cod">${esc(a.codigo)}</b></div>
@@ -12229,7 +12238,6 @@ function construirReporteHTML(items, data, meta) {
           <br><span class="mut">${esc(nom(r.usuarioId))} · ${esc(r.sello)}</span>
         </div>`).join("")
       }</div>` : ""}
-      ${a.observaciones ? `<div class="blk"><h4>Registro de la orden</h4>${registroHTML(a.observaciones, esc, { compacto: true })}</div>` : ""}
       ${a.resolucion ? `<div class="blk"><h4>Resolución</h4><p>${esc(a.resolucion)}</p></div>` : ""}
       ${consumos ? `<div class="blk"><h4>Consumo de bodega</h4><table class="mini"><tbody>${consumos}</tbody></table></div>` : ""}
       ${materiales ? `<div class="blk"><h4>Materiales comprados (registro anterior)</h4><table class="mini"><tbody>${materiales}</tbody></table>${a.materialesLiquidados ? '<p class="mut">Solo consulta: su costo ya está incluido en el consumo de bodega.</p>' : ""}</div>` : ""}
@@ -12238,7 +12246,7 @@ function construirReporteHTML(items, data, meta) {
         <div><span></span><p>Ejecutado por</p></div>
         <div><span></span><p>Recibido conforme</p></div>
       </div>
-    </div>${i === items.length - 1 ? pie : ""}</section>`;
+    </div>`;
   }).join("");
 
   const totalCosto = items.reduce((s, a) => s + costoActividad(a), 0);
@@ -12297,16 +12305,9 @@ ${FOTOS_CSS}
 .res thead th{padding:2px 3px;font-size:6.8pt}
 .res tbody td{padding:1.5px 3px}
 .res .mut{font-size:6.5pt}
-/* Bitácora compacta en el detalle */
-.reg-c{font-size:5.5pt;line-height:1.4;margin-top:1px}
-.reg-c td{padding:0 3px 2px}
-.reg-c .reg-f{width:1%;font-size:5pt}
-/* Cada orden empieza en una hoja nueva */
-.pagina + .pagina{break-before:page;page-break-before:always}
-.det{margin-bottom:0}
+.det{margin-bottom:8px}
 @media print{ .det{page-break-inside:avoid} }
 </style></head><body>
-<section class="pagina">
 <div class="hdr">
   <div><h1>${esc(meta.titulo)}</h1><p class="sub">${esc(meta.subtitulo)}</p></div>
   <div class="marca"><img src="${LOGO_REPORTE}" alt="Innova Schools"><br><b>IndustriaMe</b>Gestión de mantenimiento<br>${esc(meta.emitido)}</div>
@@ -12320,8 +12321,10 @@ ${FOTOS_CSS}
   </table>
   ${totalCosto > 0 ? `<div class="tot"><span>Costo total del reporte</span><span>${money(totalCosto)}</span></div>` : ""}
 </div>
-${detalles ? "" : pie}</section>
-${detalles}
+
+<h2>2. Detalle de cada orden</h2>
+${detalles || "<p>Sin detalle.</p>"}
+${pie}
 </body></html>`;
 }
 
