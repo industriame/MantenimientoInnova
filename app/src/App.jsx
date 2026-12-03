@@ -3562,10 +3562,10 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
 const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:7.8pt;margin-top:2px}
 .reg td{padding:2.5px 4px;border-bottom:1px solid #EFEDE8;vertical-align:top}
 .reg .reg-f{width:24%;color:#8D939B;font-size:7pt;white-space:nowrap}`;
-function registroHTML(texto, esc) {
+function registroHTML(texto, esc, { compacto } = {}) {
   const entradas = leerRegistro(texto);
   if (!entradas.length) return "";
-  return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}<br>${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
+  return `<table class="reg${compacto ? " reg-c" : ""}">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}${compacto ? " · " : "<br>"}${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 }
 
 /* Lista de materiales que hacen falta: del kardex (aunque no haya
@@ -11943,41 +11943,56 @@ async function generarPDF(html, { onProgreso } = {}) {
     const anchoUtil = anchoPag - margen * 2;
     let pagina = 0;
 
-    /* Coloca un lienzo en el PDF, partiéndolo si excede el alto de una hoja.
-       html2canvas ignora los saltos de página del CSS, así que se respetan
-       capturando cada sección por separado en vez de una sola imagen larga. */
-    const colocar = (lienzo) => {
-      const altoTrozoPx = Math.floor((altoPag - margen * 2) * (lienzo.width / anchoUtil));
-      let y = 0;
-      while (y < lienzo.height) {
-        const alto = Math.min(altoTrozoPx, lienzo.height - y);
-        if (alto < 4) break;   // resto de redondeo entre tramos: no abre otra hoja
-        const trozo = document.createElement("canvas");
-        trozo.width = lienzo.width;
-        trozo.height = alto;
-        trozo.getContext("2d").drawImage(lienzo, 0, y, lienzo.width, alto, 0, 0, lienzo.width, alto);
-        if (pagina > 0) pdf.addPage();
-        pdf.addImage(trozo.toDataURL("image/jpeg", 0.88), "JPEG",
-          margen, margen, anchoUtil, (alto * anchoUtil) / lienzo.width);
-        y += alto;
-        pagina++;
-        onProgreso?.(`Página ${pagina}…`);
-      }
+    // Pone en una hoja nueva la franja [y0, y1) (en px del lienzo)
+    const ponerHoja = (lienzo, y0, y1) => {
+      const alto = Math.round(y1 - y0);
+      if (alto < 4) return;   // resto de redondeo: no abre otra hoja
+      const trozo = document.createElement("canvas");
+      trozo.width = lienzo.width;
+      trozo.height = alto;
+      trozo.getContext("2d").drawImage(lienzo, 0, Math.round(y0), lienzo.width, alto, 0, 0, lienzo.width, alto);
+      if (pagina > 0) pdf.addPage();
+      pdf.addImage(trozo.toDataURL("image/jpeg", 0.88), "JPEG",
+        margen, margen, anchoUtil, (alto * anchoUtil) / lienzo.width);
+      pagina++;
+      onProgreso?.(`Página ${pagina}…`);
     };
 
-    /* Captura un bloque. Los navegadores no dibujan lienzos muy altos (con
-       muchas órdenes el documento pasa ese límite y las hojas salían en
-       negro), así que un bloque alto se captura en tramos de varias hojas.
-       Cada tramo mide un número exacto de hojas para que el corte entre
-       hojas quede igual que si fuera una sola imagen. */
+    /* Captura un bloque y lo reparte en hojas. html2canvas ignora los saltos
+       de página del CSS, así que:
+       - los cortes entre hojas se calculan antes, subiéndolos al inicio de
+         lo que no debe partirse (fotos, filas, firmas) si cabe en una hoja;
+       - los navegadores no dibujan lienzos muy altos (con muchas órdenes las
+         hojas salían en negro), así que un bloque largo se captura en tramos
+         de hasta 4 hojas y cada tramo se corta en sus hojas. */
     const ESCALA = 2;
+    const NO_CORTAR = ".nocorte, figure, tr, .rep, .firma, .dl, h3, h4";
     const capturar = async (el) => {
       const ancho = el.offsetWidth;
       const altoTotal = el.scrollHeight;
-      const hojaPx = Math.floor((altoPag - margen * 2) * ((ancho * ESCALA) / anchoUtil));
-      const tramoCss = (hojaPx * 4) / ESCALA;   // 4 hojas por tramo (≈ 9.000 px de lienzo)
+      const hojaCss = (altoPag - margen * 2) * (ancho / anchoUtil);
+      const arriba = el.getBoundingClientRect().top;
+      const bloques = [...el.querySelectorAll(NO_CORTAR)].map((n) => {
+        const r = n.getBoundingClientRect();
+        return [r.top - arriba, r.bottom - arriba];
+      }).filter(([t, b]) => b - t > 0 && b - t < hojaCss * 0.9);
+      const cortes = [0];
+      while (altoTotal - cortes[cortes.length - 1] > hojaCss) {
+        const y = cortes[cortes.length - 1];
+        let fin = y + hojaCss;
+        const chocan = bloques.filter(([t, b]) => t < fin && b > fin && t > y + hojaCss * 0.25);
+        if (chocan.length) fin = Math.min(...chocan.map(([t]) => t));
+        cortes.push(Math.floor(fin));
+      }
+      cortes.push(altoTotal);
       const opciones = { scale: ESCALA, useCORS: true, backgroundColor: "#ffffff", logging: false };
-      if (altoTotal <= tramoCss) return colocar(await html2canvas(el, opciones));
+      const hojas = cortes.length - 1;
+      if (hojas <= 4) {
+        const lienzo = await html2canvas(el, opciones);
+        const s = lienzo.width / ancho;
+        for (let j = 0; j < hojas; j++) ponerHoja(lienzo, cortes[j] * s, Math.min(cortes[j + 1] * s, lienzo.height));
+        return;
+      }
       /* Ventana de un tramo: un contenedor del alto del tramo que recorta, con
          el bloque desplazado hacia arriba; luego todo vuelve a su lugar. */
       const ventana = document.createElement("div");
@@ -11986,10 +12001,16 @@ async function generarPDF(html, { onProgreso } = {}) {
       ventana.appendChild(el);
       const margenAntes = el.style.marginTop;
       try {
-        for (let y = 0; y < altoTotal; y += tramoCss) {
-          ventana.style.height = `${Math.min(tramoCss, altoTotal - y)}px`;
-          el.style.marginTop = `${-y}px`;
-          colocar(await html2canvas(ventana, opciones));
+        for (let k = 0; k < hojas; k += 4) {
+          const ini = cortes[k];
+          const fin = cortes[Math.min(k + 4, hojas)];
+          ventana.style.height = `${fin - ini}px`;
+          el.style.marginTop = `${-ini}px`;
+          const lienzo = await html2canvas(ventana, opciones);
+          const s = lienzo.width / ancho;
+          for (let j = k; j < Math.min(k + 4, hojas); j++) {
+            ponerHoja(lienzo, (cortes[j] - ini) * s, Math.min((cortes[j + 1] - ini) * s, lienzo.height));
+          }
         }
       } finally {
         el.style.marginTop = margenAntes;
@@ -12163,11 +12184,11 @@ function construirReporteHTML(items, data, meta) {
       <td class="c">${esc(a.fechaProgramada || "—")}${a.fechaCompletada ? `<br><span class="mut">fin: ${esc(a.fechaCompletada)}</span>` : ""}</td>
       <td class="c">${esc(t.txt)}<br><span class="mut">${t.real ? "real" : "estimado"}</span></td>
       <td class="r">${costo > 0 ? money(costo) : "—"}</td>
-      <td>${a.tipo === "servicio" ? esc(a.proveedor || "—") : nom(a.tecnicoId)}</td>
       <td class="c">${esc(ESTADOS[a.estado]?.label || a.estado)}</td>
     </tr>`;
   }).join("");
 
+  const pie = `<div class="pie"><span>IndustriaMe S.A.S. · ${esc(meta.subtitulo)}</span><span>Generado el ${esc(meta.emitido)}</span></div>`;
   const detalles = items.map((a, i) => {
     const t = tiempoActividad(a);
     const costo = costoActividad(a);
@@ -12177,7 +12198,7 @@ function construirReporteHTML(items, data, meta) {
     const materiales = (a.materiales || []).map((m) =>
       `<tr><td>${esc(m.nombre)}</td><td class="c">${m.cantidad} ${esc(m.unidad)}</td><td class="r">${money(m.cantidad * m.costoUnitario)}</td></tr>`).join("");
 
-    return `<section class="det">
+    return `<section class="pagina">${i === 0 ? "<h2>2. Detalle de cada orden</h2>" : ""}<div class="det">
       <div class="det-h">
         <div><span class="tag" style="background:${tipoMeta(a.tipo).color}">${esc(tipoMeta(a.tipo).label)}</span>
              <b class="cod">${esc(a.codigo)}</b></div>
@@ -12208,7 +12229,7 @@ function construirReporteHTML(items, data, meta) {
           <br><span class="mut">${esc(nom(r.usuarioId))} · ${esc(r.sello)}</span>
         </div>`).join("")
       }</div>` : ""}
-      ${a.observaciones ? `<div class="blk"><h4>Registro de la orden</h4>${registroHTML(a.observaciones, esc)}</div>` : ""}
+      ${a.observaciones ? `<div class="blk"><h4>Registro de la orden</h4>${registroHTML(a.observaciones, esc, { compacto: true })}</div>` : ""}
       ${a.resolucion ? `<div class="blk"><h4>Resolución</h4><p>${esc(a.resolucion)}</p></div>` : ""}
       ${consumos ? `<div class="blk"><h4>Consumo de bodega</h4><table class="mini"><tbody>${consumos}</tbody></table></div>` : ""}
       ${materiales ? `<div class="blk"><h4>Materiales comprados (registro anterior)</h4><table class="mini"><tbody>${materiales}</tbody></table>${a.materialesLiquidados ? '<p class="mut">Solo consulta: su costo ya está incluido en el consumo de bodega.</p>' : ""}</div>` : ""}
@@ -12217,7 +12238,7 @@ function construirReporteHTML(items, data, meta) {
         <div><span></span><p>Ejecutado por</p></div>
         <div><span></span><p>Recibido conforme</p></div>
       </div>
-    </section>`;
+    </div>${i === items.length - 1 ? pie : ""}</section>`;
   }).join("");
 
   const totalCosto = items.reduce((s, a) => s + costoActividad(a), 0);
@@ -12271,8 +12292,21 @@ ${FOTOS_CSS}
 .firma span{display:block;border-bottom:1px solid #8D939B;height:22px}
 .firma p{font-size:7.5pt;color:#8D939B;margin-top:3px;text-transform:uppercase;letter-spacing:.04em}
 .pie{margin-top:14px;padding-top:6px;border-top:1px solid #D8D4CB;font-size:7.5pt;color:#8D939B;display:flex;justify-content:space-between}
+/* Resumen compacto */
+.res{font-size:7.5pt;line-height:1.2}
+.res thead th{padding:2px 3px;font-size:6.8pt}
+.res tbody td{padding:1.5px 3px}
+.res .mut{font-size:6.5pt}
+/* Bitácora compacta en el detalle */
+.reg-c{font-size:5.5pt;line-height:1.4;margin-top:1px}
+.reg-c td{padding:0 3px 2px}
+.reg-c .reg-f{width:1%;font-size:5pt}
+/* Cada orden empieza en una hoja nueva */
+.pagina + .pagina{break-before:page;page-break-before:always}
+.det{margin-bottom:0}
 @media print{ .det{page-break-inside:avoid} }
 </style></head><body>
+<section class="pagina">
 <div class="hdr">
   <div><h1>${esc(meta.titulo)}</h1><p class="sub">${esc(meta.subtitulo)}</p></div>
   <div class="marca"><img src="${LOGO_REPORTE}" alt="Innova Schools"><br><b>IndustriaMe</b>Gestión de mantenimiento<br>${esc(meta.emitido)}</div>
@@ -12280,17 +12314,14 @@ ${FOTOS_CSS}
 
 <div class="resumen">
   <h2>1. Resumen de órdenes (${items.length})</h2>
-  <table>
-    <thead><tr><th class="c">#</th><th>Orden</th><th>Sede</th><th>Descripción del trabajo</th><th class="c">Programada</th><th class="c">Tiempo</th><th class="r">Costo</th><th>Responsable</th><th class="c">Estado</th></tr></thead>
-    <tbody>${filas || '<tr><td colspan="7" class="c">Sin órdenes seleccionadas</td></tr>'}</tbody>
+  <table class="res">
+    <thead><tr><th class="c">#</th><th>Orden</th><th>Sede</th><th>Descripción del trabajo</th><th class="c">Programada</th><th class="c">Tiempo</th><th class="r">Costo</th><th class="c">Estado</th></tr></thead>
+    <tbody>${filas || '<tr><td colspan="8" class="c">Sin órdenes seleccionadas</td></tr>'}</tbody>
   </table>
   ${totalCosto > 0 ? `<div class="tot"><span>Costo total del reporte</span><span>${money(totalCosto)}</span></div>` : ""}
 </div>
-
-<h2>2. Detalle de cada orden</h2>
-${detalles || "<p>Sin detalle.</p>"}
-
-<div class="pie"><span>IndustriaMe S.A.S. · ${esc(meta.subtitulo)}</span><span>Generado el ${esc(meta.emitido)}</span></div>
+${detalles ? "" : pie}</section>
+${detalles}
 </body></html>`;
 }
 
