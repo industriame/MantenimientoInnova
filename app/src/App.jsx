@@ -11951,6 +11951,7 @@ async function generarPDF(html, { onProgreso } = {}) {
       let y = 0;
       while (y < lienzo.height) {
         const alto = Math.min(altoTrozoPx, lienzo.height - y);
+        if (alto < 4) break;   // resto de redondeo entre tramos: no abre otra hoja
         const trozo = document.createElement("canvas");
         trozo.width = lienzo.width;
         trozo.height = alto;
@@ -11964,14 +11965,49 @@ async function generarPDF(html, { onProgreso } = {}) {
       }
     };
 
+    /* Captura un bloque. Los navegadores no dibujan lienzos muy altos (con
+       muchas órdenes el documento pasa ese límite y las hojas salían en
+       negro), así que un bloque alto se captura en tramos de varias hojas.
+       Cada tramo mide un número exacto de hojas para que el corte entre
+       hojas quede igual que si fuera una sola imagen. */
+    const ESCALA = 2;
+    const capturar = async (el) => {
+      const ancho = el.offsetWidth;
+      const altoTotal = el.scrollHeight;
+      const hojaPx = Math.floor((altoPag - margen * 2) * ((ancho * ESCALA) / anchoUtil));
+      const tramoCss = (hojaPx * 4) / ESCALA;   // 4 hojas por tramo (≈ 9.000 px de lienzo)
+      const opciones = { scale: ESCALA, useCORS: true, backgroundColor: "#ffffff", logging: false };
+      if (altoTotal <= tramoCss) return colocar(await html2canvas(el, opciones));
+      /* Ventana de un tramo: un contenedor del alto del tramo que recorta, con
+         el bloque desplazado hacia arriba; luego todo vuelve a su lugar. */
+      const ventana = document.createElement("div");
+      ventana.style.cssText = `position:relative;overflow:hidden;width:${ancho}px;background:#fff;`;
+      el.parentNode.insertBefore(ventana, el);
+      ventana.appendChild(el);
+      const margenAntes = el.style.marginTop;
+      try {
+        for (let y = 0; y < altoTotal; y += tramoCss) {
+          ventana.style.height = `${Math.min(tramoCss, altoTotal - y)}px`;
+          el.style.marginTop = `${-y}px`;
+          colocar(await html2canvas(ventana, opciones));
+        }
+      } finally {
+        el.style.marginTop = margenAntes;
+        ventana.parentNode.insertBefore(el, ventana);
+        ventana.remove();
+      }
+    };
+
     // Si el documento marca secciones, cada una empieza en su propia hoja
     const secciones = [...contenedor.querySelectorAll(".pagina")];
     if (secciones.length) {
-      for (const sec of secciones) {
-        colocar(await html2canvas(sec, { scale: 2, useCORS: true, backgroundColor: "#ffffff", logging: false }));
-      }
+      for (const sec of secciones) await capturar(sec);
     } else {
-      colocar(await html2canvas(contenedor, { scale: 2, useCORS: true, backgroundColor: "#ffffff", logging: false }));
+      // El contenedor está fijo fuera de pantalla: se captura su contenido
+      const interior = document.createElement("div");
+      while (contenedor.firstChild) interior.appendChild(contenedor.firstChild);
+      contenedor.appendChild(interior);
+      await capturar(interior);
     }
 
     return pdf.output("blob");
