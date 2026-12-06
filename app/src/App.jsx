@@ -5249,10 +5249,11 @@ function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar
 /* Sello de cierre: fecha y hora de hoy. Si se ejecutó otro día que el
    programado, la orden se reubica en el calendario al día real y el salto
    queda en sus reprogramaciones, así no se pierde la fecha original. */
-function selloCierre(item, usuarioId) {
+function selloCierre(item, usuarioId, momento = null) {
   const ahora = new Date();
-  const hoyStr = fmtDate(ahora);
-  const p = { fechaCompletada: hoyStr, horaCompletada: fmtHora(ahora) };
+  // momento: cuándo se hizo de verdad, si el técnico lo registra después
+  const hoyStr = momento?.fecha || fmtDate(ahora);
+  const p = { fechaCompletada: hoyStr, horaCompletada: momento?.hora || fmtHora(ahora) };
   if (item.fechaProgramada && item.fechaProgramada !== hoyStr) {
     const adelantada = hoyStr < item.fechaProgramada;
     p.fechaProgramada = hoyStr;
@@ -5265,7 +5266,7 @@ function selloCierre(item, usuarioId) {
       motivo: adelantada ? "Ejecutada antes de lo programado" : "Ejecutada después de lo programado",
       detalle: "Ajuste automático al cerrar: la fecha programada se igualó al día de ejecución.",
       usuarioId: usuarioId || "",
-      sello: `${hoyStr} · ${fmtHora(ahora)}`,
+      sello: `${fmtDate(ahora)} · ${fmtHora(ahora)}`,
       automatico: true,
     }];
   }
@@ -5273,6 +5274,52 @@ function selloCierre(item, usuarioId) {
 }
 
 const cantNum = (v) => Number(String(v ?? "").replace(",", ".")) || 0;
+
+/* "¿Realizada en otra fecha?": el técnico a veces registra en la app después
+   de hacer el trabajo (sin señal, sin batería…). Puede indicar el momento
+   real, hasta DIAS_ATRAS días antes, nunca en el futuro ni antes del reporte.
+   La bitácora conserva la hora en que se registró y anota la real. */
+const DIAS_ATRAS = 7;
+function MomentoReal({ valor, onChange, desde }) {
+  const ahora = new Date();
+  const hoy = fmtDate(ahora);
+  const limite = new Date(ahora); limite.setDate(limite.getDate() - DIAS_ATRAS);
+  const min = [fmtDate(limite), desde || ""].sort().pop();
+  if (!valor) {
+    return (
+      <button type="button" onClick={() => onChange({ fecha: hoy, hora: fmtHora(ahora) })}
+        className="text-[11px] font-semibold underline" style={cSlate}>¿Realizada en otra fecha?</button>
+    );
+  }
+  const futuro = valor.fecha === hoy && valor.hora > fmtHora(ahora);
+  return (
+    <div className="rounded-md p-2 space-y-1" style={{ background: COLORS.cream }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Realizada el</span>
+        <button type="button" onClick={() => onChange(null)} className="text-[10px] font-semibold" style={cOrange}>Usar ahora</button>
+      </div>
+      <div className="flex gap-1.5">
+        <input type="date" value={valor.fecha} min={min} max={hoy}
+          onChange={(e) => onChange({ ...valor, fecha: e.target.value })}
+          className="flex-1 min-w-0 border rounded-md px-1.5 py-1.5 text-xs bg-white" style={inputStyle} />
+        <input type="time" value={valor.hora} onChange={(e) => onChange({ ...valor, hora: e.target.value })}
+          className="w-24 border rounded-md px-1.5 py-1.5 text-xs bg-white" style={inputStyle} />
+      </div>
+      <p className="text-[10px]" style={{ color: futuro ? COLORS.rojo : COLORS.slate }}>
+        {futuro ? "La hora no puede ser posterior a la actual." : `Hasta ${DIAS_ATRAS} días atrás. Queda anotado que se registró después.`}
+      </p>
+    </div>
+  );
+}
+// El momento elegido es válido (no futuro, dentro del rango) y distinto de ahora
+const momentoValido = (m, desde) => {
+  if (!m?.fecha || !m?.hora) return false;
+  const ahora = new Date();
+  const limite = new Date(ahora); limite.setDate(limite.getDate() - DIAS_ATRAS);
+  const min = [fmtDate(limite), desde || ""].sort().pop();
+  return m.fecha >= min && `${m.fecha} ${m.hora}` <= `${fmtDate(ahora)} ${fmtHora(ahora)}`;
+};
+const notaMomento = (m) => m ? ` · realizada el ${fmtDMY(m.fecha)} ${m.hora}, registrada después` : "";
 
 /* Motivos para dejar una orden en espera (la falta de material tiene su
    propia opción, porque además genera el pedido de compra). */
@@ -5339,16 +5386,25 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   // Pedidos que el técnico marca "Ya no se necesita" para poder finalizar
   const [noReq, setNoReq] = useState([]);
   const [falta, setFalta] = useState("");
+  // "¿Realizada en otra fecha?" al iniciar y al finalizar
+  const [momIni, setMomIni] = useState(null);
+  const [momFin, setMomFin] = useState(null);
+  const reporte = item.tipo === "servicio" ? item.fechaReporte : item.tipo === "correctivo" ? item.fecha : "";
+  const desdeFin = [reporte, item.fechaInicio].filter(Boolean).sort().pop() || "";
+  const momIniOk = !momIni || momentoValido(momIni, reporte);
+  const momFinOk = !momFin || momentoValido(momFin, desdeFin);
 
   const iniciar = async () => {
+    if (!momIniOk) return;
     setEnviando(true);
     try {
       const ahora = new Date();
       const que = item.tipo === "servicio" ? "el servicio" : esPrev ? "la orden de trabajo" : "la revisión de la orden";
       await acciones.updateActividad(item, {
         estado: "en_proceso",
-        ...(item.fechaInicio ? {} : { fechaInicio: fmtDate(ahora), horaInicio: fmtHora(ahora) }),
-      }, { comentario: { texto: `Se inicia ${que} ${item.codigo || ""}`.trim(), etiqueta: "inicio" } });
+        ...(item.fechaInicio ? {} : { fechaInicio: momIni?.fecha || fmtDate(ahora), horaInicio: momIni?.hora || fmtHora(ahora) }),
+      }, { comentario: { texto: `${`Se inicia ${que} ${item.codigo || ""}`.trim()}${notaMomento(momIni)}`, etiqueta: "inicio" } });
+      setMomIni(null);
     } finally {
       setEnviando(false);
     }
@@ -5360,7 +5416,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         <p className="text-[11px]" style={cSlate}>
           Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás registrar avances, material, esperas o finalizarla.
         </p>
-        <button type="button" onClick={iniciar} disabled={enviando}
+        <MomentoReal valor={momIni} onChange={setMomIni} desde={reporte} />
+        <button type="button" onClick={iniciar} disabled={enviando || !momIniOk}
           className="w-full py-2.5 rounded-md text-sm font-semibold text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
           Iniciar orden
         </button>
@@ -5435,7 +5492,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     .filter((c) => c.art) : [];
   const valido = !!tipo && !enviando && (
     tipo === "material" ? mats.length > 0
-    : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0
+    : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0 && momFinOk
       && sinEntregar.every((n) => noReq.includes(n.id)) && (!paliativa || !!falta.trim())
     : tipo === "avance" ? !!texto.trim() || consumosSel.length > 0
     // Reprogramar: qué se hizo / qué falta y la fecha en que se sigue
@@ -5456,7 +5513,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const limpiar = (msg) => {
     setTipo(""); setTexto(""); setMateriales([]); setMotivo(MOTIVOS_ESPERA[0]);
     setNuevaFecha(""); setConfirmar(false); setUsados([]); setPaliativa(false); setFalta(""); setNoReq([]);
-    setObsServ(""); setModoServ("espera"); setHecho(msg);
+    setObsServ(""); setModoServ("espera"); setHecho(msg); setMomFin(null);
     setTimeout(() => setHecho(""), 2500);
   };
 
@@ -5489,7 +5546,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         return;
       }
       if (tipo === "finalizada") {
-        const patch = { estado: "completada", ...selloCierre(item, usuarioId) };
+        const patch = { estado: "completada", ...selloCierre(item, usuarioId, momFin) };
         if (!esPrev) patch.resolucion = paliativa ? `Reparación paliativa: ${t}. Falta: ${falta.trim()}` : t;
         if (paliativa) { patch.cierre = "paliativo"; patch.pendienteDefinitivo = falta.trim(); }
         /* Material pedido que ya no se necesita: si no se compró, el pedido
@@ -5511,8 +5568,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         };
         await acciones.updateActividad(item, patch, {
           comentario: paliativa
-            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}`, etiqueta: "paliativa" }
-            : { texto: `${t}${notaMat}`, etiqueta: "finalizada" },
+            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaMomento(momFin)}`, etiqueta: "paliativa" }
+            : { texto: `${t}${notaMat}${notaMomento(momFin)}`, etiqueta: "finalizada" },
           ...(paliativa ? { derivar: { pendiente: falta.trim() } } : {}),
           ...conc,
         });
@@ -5743,6 +5800,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
             className={`${inputCls} resize-none bg-white`} style={inputStyle} />
         </Field>
       )}
+      {tipo === "finalizada" && <MomentoReal valor={momFin} onChange={(m) => { setMomFin(m); setConfirmar(false); }} desde={desdeFin} />}
       {(tipo === "continua" || tipo === "avance") && sinEntregar.length > 0 ? (
         <p className="text-[11px] rounded-md p-2" style={{ background: `${COLORS.ambar}14`, color: COLORS.charcoal }}>
           Hay material pedido que aún no llega ({sinEntregar.map((n) => textoNecesidad(n)).join("; ")}): la orden
@@ -5834,6 +5892,8 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
   const [fProg, setFProg] = useState((esServ ? item.fecha : item.fechaProgramada) || "");
   const [fCompl, setFCompl] = useState(item.fechaCompletada || "");
   const [hCompl, setHCompl] = useState(item.horaCompletada || "");
+  const [fIni, setFIni] = useState(item.fechaInicio || "");
+  const [hIni, setHIni] = useState(item.horaInicio || "");
   const [proveedor, setProveedor] = useState(item.proveedor || "");
   const [presu, setPresu] = useState(item.presupuesto ?? "");
   const [presuAp, setPresuAp] = useState(item.presupuestoAprobado ?? "");
@@ -5865,6 +5925,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
     setFecha((esServ ? item.fechaReporte : item.fecha) || ""); setHora((esServ ? item.horaReporte : item.hora) || "");
     setFProg((esServ ? item.fecha : item.fechaProgramada) || "");
     setFCompl(item.fechaCompletada || ""); setHCompl(item.horaCompletada || "");
+    setFIni(item.fechaInicio || ""); setHIni(item.horaInicio || "");
     setProveedor(item.proveedor || ""); setPresu(item.presupuesto ?? "");
     setPresuAp(item.presupuestoAprobado ?? ""); setCalif(item.calificacion || 0);
   }, [item, open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -5923,6 +5984,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
       }
       patch.fechaCompletada = fCompl;
       patch.horaCompletada = hCompl;
+      if (fIni || item.fechaInicio) { patch.fechaInicio = fIni; patch.horaInicio = hIni; }
     }
     /* Sello de cierre. Al completar se graban fecha y hora automáticamente y
        la actividad se reubica en el calendario al día en que realmente se
@@ -5984,6 +6046,8 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
       dif(fProg, esServ ? item.fecha : item.fechaProgramada) ||
       dif(fCompl, item.fechaCompletada) ||
       dif(hCompl, item.horaCompletada) ||
+      dif(fIni, item.fechaInicio) ||
+      dif(hIni, item.horaInicio) ||
       dif(proveedor, item.proveedor) ||
       dif(presu, item.presupuesto) ||
       dif(presuAp, item.presupuestoAprobado) ||
@@ -6089,6 +6153,15 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
                 </Field>
               </div>
 
+              <Field label="Fecha y hora de inicio" hint="Corrígela si se inició antes de registrarlo en la app.">
+                <div className="flex gap-1.5">
+                  <input type="date" value={fIni} min={fecha || undefined} max={fCompl || undefined}
+                    onChange={(e) => setFIni(e.target.value)}
+                    className="flex-1 min-w-0 border rounded-md px-1.5 py-1.5 text-xs" style={inputStyle} />
+                  <input type="time" value={hIni} onChange={(e) => setHIni(e.target.value)}
+                    className="w-20 border rounded-md px-1.5 py-1.5 text-xs" style={inputStyle} />
+                </div>
+              </Field>
               <Field label="Fecha y hora de ejecución" hint="Corrígela si el trabajo se hizo antes de registrarlo.">
                 <div className="flex gap-1.5">
                   {/* min impide, desde el propio calendario, cerrar antes de
