@@ -32,9 +32,11 @@
     "vite": "^8.2.4"
   },
   "overrides": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "zod": "^4.6.6",
     "brace-expansion": "^5.0.12",
-    "minimatch": "^11.0.1"
+    "minimatch": "^11.0.8",
+    "cross-spawn": "^7.1.1",
+    "flatted": "^3.5.0"
   }
 }
