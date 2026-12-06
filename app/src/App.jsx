@@ -5319,7 +5319,8 @@ const momentoValido = (m, desde) => {
   const min = [fmtDate(limite), desde || ""].sort().pop();
   return m.fecha >= min && `${m.fecha} ${m.hora}` <= `${fmtDate(ahora)} ${fmtHora(ahora)}`;
 };
-const notaMomento = (m) => m ? ` · realizada el ${fmtDMY(m.fecha)} ${m.hora}, registrada después` : "";
+const notaMomento = (m, inicioMovido) => m
+  ? ` · realizada el ${fmtDMY(m.fecha)} ${m.hora}, registrada después${inicioMovido ? " (el inicio se ajustó a esa fecha)" : ""}` : "";
 
 /* Motivos para dejar una orden en espera (la falta de material tiene su
    propia opción, porque además genera el pedido de compra). */
@@ -5390,7 +5391,11 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const [momIni, setMomIni] = useState(null);
   const [momFin, setMomFin] = useState(null);
   const reporte = item.tipo === "servicio" ? item.fechaReporte : item.tipo === "correctivo" ? item.fecha : "";
-  const desdeFin = [reporte, item.fechaInicio].filter(Boolean).sort().pop() || "";
+  /* Al cerrar con otra fecha se permite ir antes del inicio registrado: lo
+     normal es que el inicio también se haya marcado tarde. En ese caso el
+     inicio se mueve al mismo momento del cierre. */
+  const desdeFin = reporte || "";
+  const inicioReal = (m) => m && item.fechaInicio && `${m.fecha} ${m.hora}` < `${item.fechaInicio} ${item.horaInicio || "00:00"}`;
   const momIniOk = !momIni || momentoValido(momIni, reporte);
   const momFinOk = !momFin || momentoValido(momFin, desdeFin);
 
@@ -5547,6 +5552,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       }
       if (tipo === "finalizada") {
         const patch = { estado: "completada", ...selloCierre(item, usuarioId, momFin) };
+        if (inicioReal(momFin)) { patch.fechaInicio = momFin.fecha; patch.horaInicio = momFin.hora; }
         if (!esPrev) patch.resolucion = paliativa ? `Reparación paliativa: ${t}. Falta: ${falta.trim()}` : t;
         if (paliativa) { patch.cierre = "paliativo"; patch.pendienteDefinitivo = falta.trim(); }
         /* Material pedido que ya no se necesita: si no se compró, el pedido
@@ -5568,8 +5574,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         };
         await acciones.updateActividad(item, patch, {
           comentario: paliativa
-            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaMomento(momFin)}`, etiqueta: "paliativa" }
-            : { texto: `${t}${notaMat}${notaMomento(momFin)}`, etiqueta: "finalizada" },
+            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "paliativa" }
+            : { texto: `${t}${notaMat}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "finalizada" },
           ...(paliativa ? { derivar: { pendiente: falta.trim() } } : {}),
           ...conc,
         });
