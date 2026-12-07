@@ -7509,7 +7509,7 @@ function cargaTexto(min) {
 
 /* Calendario mensual de la agenda. Se puede acotar a un grupo de sedes
    (técnico) y preseleccionar un responsable para que vea primero lo suyo. */
-function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit = "todas", onFCrit }) {
+function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit = "todas", onFCrit, extraCabecera }) {
   const sedesVista = sedes || data.sedes;
   const sedeIds = sedesVista.map((s) => s.id);
 
@@ -7531,6 +7531,23 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit
   }, [data.ordenes, data.solicitudes, data.servicios, sedeIds.join(",")]);
 
   const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
+
+  /* Materiales por sede en el mes visible (preventivos y correctivos):
+     usado = lo consumido de bodega; por usar = lo pedido y aún abierto en las
+     órdenes sin cerrar (stock del kardex o compra con valor de referencia). */
+  const referencia = useMemo(() => referenciasDe(data), [data]);
+  const mesVista = fmtDate(ancla).slice(0, 7);
+  const matSede = useMemo(() => {
+    const m = {};
+    agenda.forEach((a) => {
+      if (a.tipo === "servicio" || !(a.fechaProgramada || "").startsWith(mesVista)) return;
+      const v = valorMaterialesOrden(a, referencia);
+      const g = m[a.sedeId] || (m[a.sedeId] = { usado: 0, porUsar: 0 });
+      g.usado += v.usado;
+      if (a.estado !== "completada") g.porUsar += v.pedido;
+    });
+    return m;
+  }, [agenda, referencia, mesVista]);
 
   /* Los servicios externos no tienen técnico asignado (los ejecuta un
      proveedor), así que el filtro de técnico no los oculta: todos los
@@ -7580,6 +7597,7 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit
           <p className="text-sm font-bold capitalize text-center" style={{ color: COLORS.charcoal, minWidth: 130 }}>{titulo}</p>
           <button onClick={() => shift(1)} className="w-7 h-7 rounded-md border flex items-center justify-center bg-white" style={bLine}><ChevronRight size={14} color={COLORS.charcoal} /></button>
           <button onClick={() => setAncla(new Date())} className="text-[11px] font-semibold px-2 py-1 rounded-md border bg-white" style={{ borderColor: COLORS.line, color: COLORS.slate }}>Hoy</button>
+          {extraCabecera}
         </div>
         {cargaMes > 0 && (
           <Chip color={COLORS.orange}><Clock size={10} /> {cargaTexto(cargaMes)} por ejecutar</Chip>
@@ -7609,8 +7627,15 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit
                   color: activa ? col : COLORS.slate,
                   borderColor: activa ? col : COLORS.line,
                 }}>
-                <span className="w-2 h-2 rounded-full" style={{ background: col }} />
-                {s.nombre}
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: col }} />
+                <span className="text-left leading-tight">
+                  {s.nombre}
+                  {!ocultarCosto && (matSede[s.id]?.usado > 0 || matSede[s.id]?.porUsar > 0) && (
+                    <span className="block text-[9px] font-normal" style={cSlate} title="Materiales del mes: usado de bodega · pedido por usar">
+                      {money(matSede[s.id].usado)} usado · {money(matSede[s.id].porUsar)} por usar
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}
@@ -7733,7 +7758,7 @@ function FiltroCriticidad({ value, onChange }) {
   );
 }
 
-function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault, nota, onEditar, ocultarCosto }) {
+function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault, nota, onEditar, ocultarCosto, extraCabecera }) {
   const [fCrit, setFCrit] = useState("todas");
   const pendientesVista = pendientes.filter(pasaCriticidad(fCrit));
   return (
@@ -7747,13 +7772,14 @@ function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault,
       <div className="w-full lg:w-2/3 xl:w-3/4">
         <SectionTitle>Calendario de programación</SectionTitle>
         <Calendario data={data} sedes={sedes} tecnicoDefault={tecnicoDefault} onEditar={onEditar} ocultarCosto={ocultarCosto}
-          fCrit={fCrit} onFCrit={setFCrit} />
+          fCrit={fCrit} onFCrit={setFCrit} extraCabecera={extraCabecera} />
       </div>
     </div>
   );
 }
 
-function AdminProgramacion({ data, persist, user, foco }) {
+function AdminProgramacion({ data, persist, persistYa, user, foco }) {
+  const novedad = useReportarNovedad(data, persistYa, user);
   const [activar, setActivar] = useState(null);
   const [ejecutar, setEjecutar] = useState(null);   // orden abierta para ejecutar/editar
   // Solicitud que llega desde una notificación: se abre una sola vez
@@ -7807,7 +7833,23 @@ function AdminProgramacion({ data, persist, user, foco }) {
     <div>
       <PanelProgramacion data={data} sedes={data.sedes} pendientes={pendientes} onActivar={setActivar}
         onEditar={setEjecutar}
+        extraCabecera={(
+          <button onClick={() => novedad.setNuevo(true)}
+            className="ml-1 flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-white"
+            style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
+            <Plus size={12} /> Reportar novedad
+          </button>
+        )}
         nota="Preventivos y correctivos sin programar (se activan aquí) y servicios externos ya agendados." />
+      {novedad.msg && (
+        <div className="text-sm rounded-md p-3 mt-3 flex items-center gap-2" style={{ background: `${COLORS.verde}15`, color: COLORS.verde }}>
+          <CheckCircle2 size={16} /> {novedad.msg}
+        </div>
+      )}
+      {novedad.nuevo && (
+        <ModalReportarNovedad data={data} sedes={data.sedes} user={user} elegirSolicitante
+          onSubmit={novedad.crearCorrectivo} onClose={() => novedad.setNuevo(false)} />
+      )}
 
       {activar && (
         <Modal title="Activar actividad" onClose={() => setActivar(null)}>
@@ -8040,8 +8082,9 @@ function TecnicoMisActividades({ data, persist, user, misSedeIds }) {
   );
 }
 
-function AdminCorrectivos({ data, persist, persistYa, user }) {
-  const acciones = useAcciones(data, persist, user);
+/* Alta directa de un correctivo por el supervisor (Actividades → Correctivos
+   y Programación): mismo formulario y mismo guardado en los dos lugares. */
+function useReportarNovedad(data, persistYa, user) {
   const [nuevo, setNuevo] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -8078,6 +8121,12 @@ function AdminCorrectivos({ data, persist, persistYa, user }) {
       : "No se pudo enviar: revisa tu conexión y vuelve a intentarlo.");
     setTimeout(() => setMsg(""), ok ? 4000 : 8000);
   };
+  return { nuevo, setNuevo, msg, crearCorrectivo };
+}
+
+function AdminCorrectivos({ data, persist, persistYa, user }) {
+  const acciones = useAcciones(data, persist, user);
+  const { nuevo, setNuevo, msg, crearCorrectivo } = useReportarNovedad(data, persistYa, user);
 
   /* Mismas etapas que preventivos y servicios, para que las tres pestañas se
      lean igual: sin programar → programadas → en ejecución → resueltas. */
@@ -8601,6 +8650,8 @@ function AdminServicios({ data, persist, user }) {
   const [fSede, setFSede] = useState("todas");
   const [fTipo, setFTipo] = useState("todos");
   const [fEstado, setFEstado] = useState("todos");
+  const [fDesde, setFDesde] = useState("");
+  const [fHasta, setFHasta] = useState("");
   const [orden, setOrden] = useState({ col: "estado", asc: true });
 
   const set = (ids, fn) => persist((d) => ({ ...d, servicios: (d.servicios || []).map((x) => (ids.includes(x.id) ? fn(x) : x)) }));
@@ -8617,6 +8668,7 @@ function AdminServicios({ data, persist, user }) {
     .filter((s) => fEstado === "todos" || (fEstado === "activos" ? !["completada", "rechazada"].includes(s.estado) : s.estado === fEstado))
     .filter((s) => !t || [s.codigo, s.origenCodigo, tituloServicio(s), s.detalle, s.proveedor, ubicacionTexto(data.sedes, s)]
       .some((v) => String(v || "").toLowerCase().includes(t)))
+    .filter((s) => enRango(s.fecha, fDesde, fHasta))
     .sort((a, b) => {
       const k = {
         codigo: (x) => x.codigo || "",
@@ -8763,7 +8815,9 @@ function AdminServicios({ data, persist, user }) {
               </th>
               <th className="px-2 pb-1.5" />
               <th className="px-2 pb-1.5" />
-              <th className="px-2 pb-1.5" />
+              <th className="px-2 pb-1.5">
+                <FiltroRango desde={fDesde} hasta={fHasta} onDesde={setFDesde} onHasta={setFHasta} className={filtroCls} />
+              </th>
               <th className="px-2 pb-1.5">
                 <select value={fEstado} onChange={(e) => setFEstado(e.target.value)} className={filtroCls} style={inputStyle}>
                   <option value="todos">Todos</option>
@@ -8870,6 +8924,20 @@ function AdminServicios({ data, persist, user }) {
    que Servicios: filtros en los encabezados, orden al tocar cada columna y la
    orden se abre en una ventana. "filas" ya viene armado por cada pestaña. */
 const ORDEN_ESTADO_ACT = ["pendiente", "programada", "en_proceso", "espera", "completada"];
+/* Filtro de encabezado por rango de fechas: desde / hasta (ambos opcionales) */
+function FiltroRango({ desde, hasta, onDesde, onHasta, className }) {
+  const st = { ...inputStyle, paddingTop: 2, paddingBottom: 2 };
+  return (
+    <div className="flex flex-col gap-0.5" style={{ minWidth: 108 }}>
+      <input type="date" value={desde} max={hasta || undefined} onChange={(e) => onDesde(e.target.value)}
+        title="Desde" className={className} style={st} />
+      <input type="date" value={hasta} min={desde || undefined} onChange={(e) => onHasta(e.target.value)}
+        title="Hasta" className={className} style={st} />
+    </div>
+  );
+}
+const enRango = (f, desde, hasta) => (!desde || (f && f >= desde)) && (!hasta || (f && f <= hasta));
+
 function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
   const hoy = fmtDate(new Date());
   const [abrir, setAbrir] = useState(null);       // id de la orden abierta
@@ -8877,6 +8945,8 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
   const [fSede, setFSede] = useState("todas");
   const [fTec, setFTec] = useState("todos");
   const [fEstado, setFEstado] = useState("abiertos");
+  const [fDesde, setFDesde] = useState("");
+  const [fHasta, setFHasta] = useState("");
   const [orden, setOrden] = useState({ col: "estado", asc: true });
   const esCorr = tipo === "correctivo";
   const atrasada = (r) => ESTADOS_ABIERTOS.includes(r.estado) && r.fechaProgramada && r.fechaProgramada < hoy;
@@ -8895,6 +8965,7 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
       : fEstado === "atrasadas" ? atrasada(r)
       : r.estado === fEstado)
     .filter((r) => !t || [r.codigo, r.titulo, ubicacionTexto(data.sedes, r)].some((v) => String(v || "").toLowerCase().includes(t)))
+    .filter((r) => enRango(r.fechaProgramada, fDesde, fHasta))
     .sort((a, b) => {
       const k = {
         codigo: (x) => x.codigo || "~",
@@ -8959,7 +9030,9 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
                   {tecnicos.map((u) => <option key={u.id} value={u.id}>{u.nombre}</option>)}
                 </select>
               </th>
-              {vacio}
+              <th className="px-2 pb-1.5">
+                <FiltroRango desde={fDesde} hasta={fHasta} onDesde={setFDesde} onHasta={setFHasta} className={filtroCls} />
+              </th>
               <th className="px-2 pb-1.5">
                 <select value={fEstado} onChange={(e) => setFEstado(e.target.value)} className={filtroCls} style={inputStyle}>
                   <option value="abiertos">Abiertas</option>
@@ -13221,7 +13294,7 @@ function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
       {tab === "dashboard" && <Dashboard data={data} persist={persist} sedes={data.sedes} mes={mes} onMesChange={setMes} mostrarPresupuesto mostrarCosto mostrarSatisfaccion />}
       {tab === "presupuesto" && <VistaPresupuesto data={data} mes={mes} onMesChange={setMes} />}
       {tab === "sedes" && <AdminSedes data={data} persist={persist} />}
-      {tab === "programacion" && <AdminProgramacion data={data} persist={persist} user={user} foco={focoProg} />}
+      {tab === "programacion" && <AdminProgramacion data={data} persist={persist} persistYa={persistYa} user={user} foco={focoProg} />}
       {tab === "actividades" && <AdminActividades data={data} persist={persist} persistYa={persistYa} user={user} />}
       {tab === "planual" && <VistaPlanAnual data={data} sedes={data.sedes} />}
       {tab === "monitoreo" && <VistaMonitoreo data={data} />}
