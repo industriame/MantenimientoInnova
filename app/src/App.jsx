@@ -7532,22 +7532,24 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit
 
   const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
 
-  /* Materiales por sede en el mes visible (preventivos y correctivos):
-     usado = lo consumido de bodega; por usar = lo pedido y aún abierto en las
-     órdenes sin cerrar (stock del kardex o compra con valor de referencia). */
+  /* Materiales por sede en el mes visible: usado = consumo de bodega del mes
+     (lo mismo que Presupuesto); presupuesto = el mensual de la sede; por usar
+     = lo pedido y aún abierto en órdenes del mes sin cerrar (stock del kardex
+     o compra con su precio). Rojo si lo por usar no cabe en lo disponible. */
   const referencia = useMemo(() => referenciasDe(data), [data]);
   const mesVista = fmtDate(ancla).slice(0, 7);
   const matSede = useMemo(() => {
     const m = {};
+    sedesVista.forEach((s) => {
+      const p = presupuestoSedeMes(data, s.id, mesVista);
+      m[s.id] = { usado: p.gastado, presupuesto: p.presupuesto, porUsar: 0 };
+    });
     agenda.forEach((a) => {
-      if (a.tipo === "servicio" || !(a.fechaProgramada || "").startsWith(mesVista)) return;
-      const v = valorMaterialesOrden(a, referencia);
-      const g = m[a.sedeId] || (m[a.sedeId] = { usado: 0, porUsar: 0 });
-      g.usado += v.usado;
-      if (a.estado !== "completada") g.porUsar += v.pedido;
+      if (a.tipo === "servicio" || a.estado === "completada" || !(a.fechaProgramada || "").startsWith(mesVista) || !m[a.sedeId]) return;
+      m[a.sedeId].porUsar += valorMaterialesOrden(a, referencia).pedido;
     });
     return m;
-  }, [agenda, referencia, mesVista]);
+  }, [data, agenda, referencia, mesVista, sedesVista]);
 
   /* Los servicios externos no tienen técnico asignado (los ejecuta un
      proveedor), así que el filtro de técnico no los oculta: todos los
@@ -7630,11 +7632,16 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ background: col }} />
                 <span className="text-left leading-tight">
                   {s.nombre}
-                  {!ocultarCosto && (matSede[s.id]?.usado > 0 || matSede[s.id]?.porUsar > 0) && (
-                    <span className="block text-[9px] font-normal" style={cSlate} title="Materiales del mes: usado de bodega · pedido por usar">
-                      {money(matSede[s.id].usado)} usado · {money(matSede[s.id].porUsar)} por usar
-                    </span>
-                  )}
+                  {!ocultarCosto && matSede[s.id] && (matSede[s.id].usado > 0 || matSede[s.id].porUsar > 0 || matSede[s.id].presupuesto > 0) && (() => {
+                    const mt = matSede[s.id];
+                    const excede = mt.porUsar > mt.presupuesto - mt.usado;
+                    return (
+                      <span className="block text-[9px] font-normal whitespace-nowrap" style={cSlate}
+                        title={`Materiales del mes: usado ${money(mt.usado)} de un presupuesto de ${money(mt.presupuesto)}; por usar ${money(mt.porUsar)} (disponible ${money(mt.presupuesto - mt.usado)})`}>
+                        {money(mt.usado)} / {money(mt.presupuesto)} – <b style={{ color: excede ? COLORS.rojo : COLORS.verde }}>{money(mt.porUsar)}</b>
+                      </span>
+                    );
+                  })()}
                 </span>
               </button>
             );
@@ -10360,14 +10367,20 @@ function referenciasDe(data) {
   });
   const kardex = new Map();
   (data.stock || []).forEach((a) => { if (Number(a.costoUnitario) > 0) acumular(kardex, claveArticulo(a.nombre), Number(a.costoUnitario)); });
-  return (n) => {
+  // Sugerido: promedio histórico de compras; si no hay, costo del kardex
+  const sugeridoDe = (n) => {
     const k = claveArticulo(n.nombre);
     const h = historial.get(k);
     if (h) return { unit: h.suma / h.n, fuente: `Prom. histórico (${h.n})` };
     const kx = kardex.get(k);
     if (kx) return { unit: kx.suma / kx.n, fuente: "Costo kardex" };
-    if (Number(n.valorReferencia) > 0) return { unit: Number(n.valorReferencia), fuente: "Referencia", manual: true };
-    return { unit: 0, fuente: "", manual: true };
+    return { unit: 0, fuente: "" };
+  };
+  // El precio que anota el supervisor (precio del momento de la compra) manda
+  return (n) => {
+    const sug = sugeridoDe(n);
+    if (Number(n.valorReferencia) > 0) return { unit: Number(n.valorReferencia), fuente: "Precio anotado", manual: true, sugerido: sug };
+    return { ...sug, sugerido: sug };
   };
 }
 
@@ -10551,10 +10564,13 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
     const cantidad = g.filas.reduce((a, r) => a + (Number(r.n.cantidad) || 0), 0);
     const compra = g.filas.reduce((a, r) => a + (Number(r.n.valorCompra) || 0), 0);
     const ref = referencia(n0);
+    // Adicional a comprar (para bodega): no cambia lo pedido en las órdenes
+    const extra = g.abierto ? g.filas.reduce((a, r) => a + (Number(r.n.extraCompra) || 0), 0) : 0;
+    const aComprar = cantidad + extra;
     return {
-      ...g, n: n0, estado: n0.estado, sedeId: g.filas[0].orden.sedeId, cantidad, compra, ref,
+      ...g, n: n0, estado: n0.estado, sedeId: g.filas[0].orden.sedeId, cantidad, compra, ref, extra, aComprar,
       unidad: n0.unidad || "u", fecha: fechas[0].trim(), fechaUltima: fechas[fechas.length - 1].trim(), pedidores,
-      valorRef: ref.unit * cantidad,
+      valorRef: ref.unit * aComprar,
       codigos: g.filas.map((r) => r.orden.codigo || "").join(" "),
     };
   });
@@ -10575,18 +10591,28 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
     estado: (g) => `${ORDEN_NEC.indexOf(g.estado)}${g.fecha}`,
   }, orden);
 
-  const guardarRef = (g, v) => {
-    const ids = new Set(g.filas.map((r) => r.n.id));
-    const valor = Number(String(v).replace(",", ".")) || 0;
+  // Cambia campos de los pedidos de una fila (fn recibe el pedido y su posición en la fila)
+  const editarFila = (g, fn) => {
+    const pos = new Map(g.filas.map((r, i) => [r.n.id, i]));
     persist((d) => {
       const out = { ...d };
       new Set(g.filas.map((r) => r.col)).forEach((col) => {
-        out[col] = (d[col] || []).map((o) => (!(o.necesidades || []).some((n) => ids.has(n.id)) ? o : {
-          ...o, necesidades: o.necesidades.map((n) => (ids.has(n.id) ? { ...n, valorReferencia: valor } : n)),
+        out[col] = (d[col] || []).map((o) => (!(o.necesidades || []).some((n) => pos.has(n.id)) ? o : {
+          ...o, necesidades: o.necesidades.map((n) => (pos.has(n.id) ? fn(n, pos.get(n.id)) : n)),
         }));
       });
       return out;
     });
+  };
+  // Precio unitario del momento de la compra (vacío: vuelve al sugerido)
+  const guardarRef = (g, v) => {
+    const valor = Number(String(v).replace(",", ".")) || 0;
+    editarFila(g, (n) => ({ ...n, valorReferencia: valor }));
+  };
+  // Cantidad a comprar: lo pedido más un adicional para bodega (se anota en el primer pedido)
+  const guardarCompra = (g, v) => {
+    const extra = Math.max(0, (Number(String(v).replace(",", ".")) || 0) - g.cantidad);
+    editarFila(g, (n, i) => ({ ...n, extraCompra: i === 0 ? extra : 0 }));
   };
 
   /* Cambia el estado de todos los pedidos de la fila y lo anota en cada
@@ -10664,11 +10690,11 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
   const vacio = <th className="px-2 pb-1.5" />;
   const td = "px-2 py-1 align-top";
   const th = (col, label, className) => <ThOrden col={col} label={label} orden={orden} setOrden={setOrden} className={className} />;
-  const nCols = editable ? 9 : 7;
+  const nCols = editable ? 10 : 7;
   // Datos del pedido que se muestran al comprar/entregar una fila
   const formR = (g) => ({
     n: {
-      nombre: g.n.nombre, unidad: g.unidad, cantidad: g.cantidad,
+      nombre: g.n.nombre, unidad: g.unidad, cantidad: g.aComprar,
       stockId: g.filas.find((r) => r.n.stockId)?.n.stockId,
       ...(g.filas.every((r) => r.n.cantidadComprada != null) ? { cantidadComprada: g.filas.reduce((a, r) => a + Number(r.n.cantidadComprada), 0) } : {}),
       ...(g.compra > 0 ? { valorCompra: g.compra } : {}),
@@ -10697,12 +10723,13 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
           <thead>
             <tr style={{ background: COLORS.cream }}>
               {th("material", "Material")}
-              {th("cantidad", "Cant.", "text-right")}
+              {th("cantidad", "Pedido", "text-right")}
+              {editable && <th className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-right" style={cSlate}>A comprar</th>}
               <th className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left" style={cSlate}>Unidad</th>
               {th("orden", "Orden")}
               {th("sede", "Sede")}
               {th("fecha", "Pedido")}
-              {editable && th("valor", "Valor ref.", "text-right")}
+              {editable && th("valor", "Valor u. · total", "text-right")}
               {th("estado", "Estado")}
               {editable && <th className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left" style={cSlate}>Acciones</th>}
             </tr>
@@ -10711,6 +10738,7 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
                 <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar material…" className={FILTRO_TH} style={inputStyle} />
               </th>
               {vacio}{vacio}
+              {editable && vacio}
               <th className="px-2 pb-1.5">
                 <input value={fOrden} onChange={(e) => setFOrden(e.target.value)} placeholder="Código…" className={FILTRO_TH} style={inputStyle} />
               </th>
@@ -10751,6 +10779,18 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
                     </span>
                   </td>
                   <td className={`${td} text-right font-bold whitespace-nowrap`} style={cChar}>{g.cantidad}</td>
+                  {editable && (
+                    <td className={`${td} text-right whitespace-nowrap`}>
+                      {g.estado === "pendiente" && g.abierto ? (
+                        <>
+                          <CampoVivo type="number" min={g.cantidad} step="any" inputMode="decimal" value={g.aComprar}
+                            onCommit={(v) => guardarCompra(g, v)}
+                            className="w-14 border rounded px-1.5 py-0.5 text-[11px] text-right bg-white" style={inputStyle} />
+                          {g.extra > 0 && <span className="block text-[9px]" style={{ color: "#3B6EA5" }}>+{g.extra} para bodega</span>}
+                        </>
+                      ) : <span style={cSlate}>{g.filas.every((r) => r.n.cantidadComprada != null) ? g.filas.reduce((a, r) => a + Number(r.n.cantidadComprada), 0) : "—"}</span>}
+                    </td>
+                  )}
                   <td className={`${td} whitespace-nowrap`} style={cSlate}>{g.unidad}</td>
                   <td className={td}><OrdenesLigadas filas={g.filas} /></td>
                   <td className={`${td} whitespace-nowrap`} style={cChar}>{sedeNombre(data.sedes, g.sedeId)}</td>
@@ -10760,10 +10800,12 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
                   </td>
                   {editable && (
                     <td className={`${td} text-right whitespace-nowrap`}>
-                      {ref.manual && g.abierto ? (
+                      {g.estado === "pendiente" && g.abierto ? (
                         <span className="inline-flex items-center gap-1 justify-end">
                           <span className="text-[10px]" style={cSlate}>$</span>
-                          <CampoVivo type="number" min="0" step="0.01" inputMode="decimal" value={g.n.valorReferencia ?? ""} placeholder="c/u"
+                          <CampoVivo type="number" min="0" step="0.01" inputMode="decimal"
+                            value={Number(g.n.valorReferencia) > 0 ? g.n.valorReferencia : ""}
+                            placeholder={ref.sugerido?.unit > 0 ? String(Math.round(ref.sugerido.unit * 100) / 100) : "c/u"}
                             onCommit={(v) => guardarRef(g, v)}
                             className="w-16 border rounded px-1.5 py-0.5 text-[11px] text-right bg-white" style={inputStyle} />
                         </span>
@@ -10771,7 +10813,9 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
                         <span className="text-[11px]" style={cChar}>{money(ref.unit)} c/u</span>
                       ) : <span style={cSlate}>—</span>}
                       {ref.unit > 0 && <span className="block text-[10px] font-bold" style={cOrange}>{money(g.valorRef)}</span>}
-                      <span className="block text-[9px]" style={cSlate}>{ref.fuente || (g.abierto ? "Anota un valor" : "")}</span>
+                      <span className="block text-[9px]" style={cSlate}>
+                        {ref.manual && ref.sugerido?.unit > 0 ? `Sugerido ${money(ref.sugerido.unit)}` : ref.fuente || (g.abierto ? "Anota un valor" : "")}
+                      </span>
                     </td>
                   )}
                   <td className={td}>
@@ -10800,7 +10844,7 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
           {editable && filas.length > 0 && (
             <tfoot>
               <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={6} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
+                <td colSpan={7} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
                   {filas.length} fila(s) · {filas.reduce((a, g) => a + g.filas.length, 0)} pedido(s)
                 </td>
                 <td className="px-2 py-1.5 text-right whitespace-nowrap">
