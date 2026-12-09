@@ -3446,14 +3446,14 @@ function PedidosOrden({ item, acciones, supervisor }) {
   const [anulando, setAnulando] = useState(null);
   const pedidos = item.necesidades || [];
   if (!pedidos.length) return null;
-  const abierto = (n) => ["pendiente", "comprado"].includes(n.estado) && !n.noRequerido;
+  const abierto = (n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido;
   const anular = async (n) => {
     setAnulando(null);
     const ahora = new Date();
-    const quedan = pedidos.some((x) => x.id !== n.id && abierto(x));
+    const quedan = pedidos.some((x) => x.id !== n.id && ["pendiente", "comprado"].includes(x.estado) && !x.noRequerido);
     const patch = item.estado === "espera" && item.motivoEspera === "material" && !quedan ? { motivoEspera: "material listo" } : {};
     await acciones.updateActividad(item, patch, {
-      mapNecesidades: (x) => (x.id !== n.id ? x : x.estado === "pendiente"
+      mapNecesidades: (x) => (x.id !== n.id ? x : ["pendiente", "por_usar"].includes(x.estado)
         ? { ...x, estado: "cancelado", noRequerido: true, fechaEstado: fmtDate(ahora), horaEstado: fmtHora(ahora), actualizadoPor: acciones.usuario?.id || "" }
         : { ...x, noRequerido: true }),
       comentario: { texto: `Pedido anulado: ${textoNecesidad(n)}${n.estado === "comprado" ? " (ya comprado, pasa a bodega)" : ""}`, etiqueta: "correccion" },
@@ -3586,6 +3586,19 @@ function ListaMateriales({ materiales = [], onChange, stock = [], textoBoton, pe
                 {pedidosDe?.(m.nombre) && (
                   <p className="text-[10px] font-semibold" style={{ color: COLORS.ambar }}>{pedidosDe(m.nombre)}</p>
                 )}
+                {Number(m.hay) > 0 && (
+                  <div className="inline-flex mt-1 rounded border overflow-hidden text-[10px] font-semibold" style={bLine}>
+                    {[[true, `De bodega (hay ${m.hay})`], [false, "Comprar"]].map(([v, l]) => {
+                      const on = (m.deBodega !== false) === v;
+                      return (
+                        <button key={l} type="button" onClick={() => setMat(i, { deBodega: v })} className="px-1.5 py-0.5 whitespace-nowrap"
+                          style={on ? { background: v ? "#2E7D5B" : COLORS.orange, color: "white" } : { background: "white", color: COLORS.slate }}>
+                          {l}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <input type="text" inputMode="decimal" value={m.cantidad} placeholder="Cant."
                 onChange={(e) => setMat(i, { cantidad: e.target.value.replace(/[^0-9.,]/g, "") })}
@@ -3602,7 +3615,7 @@ function ListaMateriales({ materiales = [], onChange, stock = [], textoBoton, pe
             textoBoton={materiales.length ? "Agregar otro material…" : textoBoton || "Buscar en el kardex o escribir el material…"}
             onChange={(id) => {
               const a = stock.find((x) => x.id === id);
-              if (a) agregar({ stockId: a.stockId !== undefined ? a.stockId : a.id, kardex: !!a.kardex, nombre: a.nombre, unidad: a.unidad || "u" });
+              if (a) agregar({ stockId: a.stockId !== undefined ? a.stockId : a.id, kardex: !!a.kardex, nombre: a.nombre, unidad: a.unidad || "u", ...(a.hay > 0 ? { hay: a.hay } : {}) });
             }}
             onNuevo={(nombre) => agregar({ nombre, unidad: "u" })} />
         </div>
@@ -3651,7 +3664,7 @@ function textoComentario(valor) {
   const partes = [];
   const mats = (valor.materiales || []).filter((m) => (m.nombre || "").trim());
   if (mats.length) {
-    partes.push(mats.map((m) => `${m.nombre.trim()} × ${String(m.cantidad || 1).replace(",", ".")} ${(m.unidad || "u").trim()}${m.stockId || m.kardex ? "" : " (no está en el kardex)"}`).join("; "));
+    partes.push(mats.map((m) => `${m.nombre.trim()} × ${String(m.cantidad || 1).replace(",", ".")} ${(m.unidad || "u").trim()}${m.usoBodega ? " (de bodega, se descuenta al finalizar)" : m.stockId || m.kardex ? "" : " (no está en el kardex)"}`).join("; "));
   }
   if ((valor.texto || "").trim()) partes.push(valor.texto.trim());
   return partes.join(" · ");
@@ -5342,6 +5355,10 @@ const MOTIVO_CORTO = {
 /* Estados de un pedido de material. Lo gestiona el supervisor desde
    Bodega → Pendientes de compra. */
 const ESTADOS_NECESIDAD = {
+  /* Material de la bodega de la sede destinado a la orden: no se compra ni
+     se descuenta todavía; se propone y descuenta al finalizar. */
+  por_usar: { label: "Por usar (bodega)", color: "#2E7D5B" },
+  usado: { label: "Usado", color: COLORS.verde },
   pendiente: { label: "Pendiente", color: COLORS.orange },
   comprado: { label: "Comprado", color: "#3B6EA5" },
   entregado: { label: "Entregado", color: COLORS.verde },
@@ -5445,13 +5462,13 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
      otras órdenes aunque no esté en el kardex. Así se repite el mismo nombre
      y se ve si ya hay un pedido en curso. */
   const pedidosAbiertos = necesidadesDe(data || {}, null).filter(({ n, orden }) =>
-    ["pendiente", "comprado"].includes(n.estado) && !n.noRequerido && orden.id !== item.id);
+    ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido && orden.id !== item.id);
   const pedidosDe = (nombre) => {
     const k = claveArticulo(nombre || "");
     const ps = pedidosAbiertos.filter(({ n }) => claveArticulo(n.nombre) === k);
     if (!ps.length) return "";
     const codigos = [...new Set(ps.map(({ orden }) => orden.codigo))];
-    return `Ya pedido en ${codigos.slice(0, 3).join(", ")}${codigos.length > 3 ? "…" : ""} (${ps.map(({ n }) => ESTADOS_NECESIDAD[n.estado].label.toLowerCase()).filter((v, i, a) => a.indexOf(v) === i).join(" / ")})`;
+    return `También solicitado en: ${codigos.slice(0, 3).join(", ")}${codigos.length > 3 ? "…" : ""} (${ps.map(({ n }) => ESTADOS_NECESIDAD[n.estado].label.toLowerCase()).filter((v, i, a) => a.indexOf(v) === i).join(" / ")})`;
   };
   const sinExistencias = (() => {
     const grupos = new Map();
@@ -5471,7 +5488,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       lista.push({
         id: g.enSede ? g.enSede.id : `kdx:${k}`, stockId: g.enSede ? g.enSede.id : "", kardex: true,
         nombre: g.enSede ? g.enSede.nombre : g.nombre, unidad: g.enSede ? g.enSede.unidad : g.unidad, cantidad: 0, sku: g.sku,
-        detalle: [hay > 0 ? `Hay ${hay} ${g.enSede.unidad || "u"} en esta bodega (si ya está destinado a otra orden, pídelo igual)`
+        hay,
+        detalle: [hay > 0 ? `Hay ${hay} ${g.enSede.unidad || "u"} en esta bodega`
           : g.otras > 0 ? `Sin stock aquí · ${g.otras} ${g.unidad} en otras sedes` : "Sin stock", ped].filter(Boolean).join(" · "),
         _orden: hay > 0 ? 1 : 0,
       });
@@ -5489,7 +5507,9 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   // Material pedido que aún no llega: la orden no se puede finalizar
   const sinEntregar = (item.necesidades || []).filter((n) => ["pendiente", "comprado"].includes(n.estado) && !n.noRequerido);
   const checklistPend = esPrev ? avanceChecklist(item.checklist).pendientes : 0;
-  const mats = materiales.filter((m) => (m.nombre || "").trim());
+  // Con stock en la sede, por defecto se destina de la bodega (se descuenta al finalizar)
+  const mats = materiales.filter((m) => (m.nombre || "").trim())
+    .map((m) => ({ ...m, usoBodega: Number(m.hay) > 0 && m.deBodega !== false }));
   const conFecha = tipo === "material" || tipo === "espera" || tipo === "continua";
   const fechaActual = item.fechaProgramada || "";
   const cambiaFecha = conFecha && nuevaFecha && nuevaFecha !== fechaActual;
@@ -5516,7 +5536,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     return {
       consumos: consumosSel,
       ...(necCargadas.size ? { mapNecesidades: (n) => (necCargadas.has(n.id)
-        ? { ...n, consumido: true, ...(["pendiente", "comprado"].includes(n.estado) ? { estado: "entregado", fechaEstado: fmtDate(new Date()), horaEstado: fmtHora(new Date()) } : {}) }
+        ? { ...n, consumido: true, ...(n.estado === "por_usar" ? { estado: "usado", fechaEstado: fmtDate(new Date()), horaEstado: fmtHora(new Date()) }
+          : ["pendiente", "comprado"].includes(n.estado) ? { estado: "entregado", fechaEstado: fmtDate(new Date()), horaEstado: fmtHora(new Date()) } : {}) }
         : n) } : {}),
     };
   };
@@ -5573,6 +5594,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         const ahoraNR = new Date();
         conc.mapNecesidades = (n) => {
           const m = mapCons(n);
+          // Destinado de bodega y no usado al cerrar: se libera (no se descuenta)
+          if (m.estado === "por_usar" && !m.consumido) return { ...m, estado: "cancelado", noRequerido: true, fechaEstado: fmtDate(ahoraNR), horaEstado: fmtHora(ahoraNR), actualizadoPor: usuarioId };
           if (!noReq.includes(n.id) || m.consumido) return m;
           return m.estado === "pendiente"
             ? { ...m, estado: "cancelado", noRequerido: true, fechaEstado: fmtDate(ahoraNR), horaEstado: fmtHora(ahoraNR), actualizadoPor: usuarioId }
@@ -5593,9 +5616,11 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
          técnico), salvo que haya material pedido sin entregar: entonces
          sigue "En espera · material" hasta que llegue. */
       const esperaMaterial = (tipo === "avance" || tipo === "continua") && sinEntregar.length > 0;
-      const estadoNuevo = (tipo === "avance" || tipo === "continua") && !esperaMaterial ? "en_proceso" : "espera";
+      // Requiere material solo de bodega (nada que comprar): la orden no queda en espera
+      const soloBodega = tipo === "material" && mats.every((m) => m.usoBodega) && sinEntregar.length === 0;
+      const estadoNuevo = ((tipo === "avance" || tipo === "continua") && !esperaMaterial) || soloBodega ? "en_proceso" : "espera";
       const patch = item.estado === estadoNuevo ? {} : { estado: estadoNuevo };
-      patch.motivoEspera = tipo === "material" || esperaMaterial ? "material" : tipo === "espera" ? MOTIVO_CORTO[motivo] || "" : "";
+      patch.motivoEspera = soloBodega ? "" : tipo === "material" || esperaMaterial ? "material" : tipo === "espera" ? MOTIVO_CORTO[motivo] || "" : "";
       const motivoFinal = tipo === "material" ? "Falta de repuesto o material"
         : esperaMaterial && tipo === "continua" ? "Falta de repuesto o material (aún no llega)"
         : tipo === "continua" ? "Trabajo no terminado, continúa otro día" : motivo;
@@ -5616,7 +5641,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         id: uid("nec"), nombre: m.nombre.trim(),
         cantidad: Number(String(m.cantidad || 1).replace(",", ".")) || 1,
         unidad: (m.unidad || "u").trim(), stockId: m.stockId || "", kardex: !!(m.stockId || m.kardex),
-        estado: "pendiente", fecha: fmtDate(new Date()), hora: fmtHora(new Date()), usuarioId,
+        estado: m.usoBodega ? "por_usar" : "pendiente", fecha: fmtDate(new Date()), hora: fmtHora(new Date()), usuarioId,
       })) : undefined;
       const conc = opcionesConsumo();
       if (necesidades && conc.mapNecesidades) {
@@ -5669,9 +5694,9 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       {tipo === "material" && (
         <>
           <p className="text-[11px]" style={cSlate}>
-            Lo que hace falta para esta orden: queda en Pendientes de compra con su valor, para planificar el costo.
-            Si el material ya está en bodega y lo vas a usar, cárgalo en “Material usado de bodega”; si lo que hay
-            ya está destinado a otra orden, pídelo aquí igual.
+            Lo que hace falta para esta orden. Si hay en la bodega de la sede, elige <b>De bodega</b>: queda
+            destinado a la orden y se descuenta al finalizar. Si no hay o ya está destinado a otra orden, elige
+            <b> Comprar</b>: queda en Pendientes de compra con su valor.
           </p>
           <ListaMateriales materiales={materiales} onChange={setMateriales} pedidosDe={pedidosDe}
             stock={sinExistencias} textoBoton="Buscar en el kardex o escribir el material…" />
@@ -10398,7 +10423,7 @@ function referenciasDe(data) {
 function valorMaterialesOrden(item, referencia) {
   const usado = costoConsumos(item);
   const pedido = (item.necesidades || [])
-    .filter((n) => ["pendiente", "comprado"].includes(n.estado) && !n.noRequerido)
+    .filter((n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido)
     .reduce((a, n) => a + (n.estado === "comprado" && Number(n.valorCompra) > 0
       ? Number(n.valorCompra)
       : referencia(n).unit * (Number(n.cantidad) || 0)), 0);
@@ -10537,7 +10562,8 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
   const [fSede, setFSede] = useState("todas");
   const [q, setQ] = useState("");
   const [fOrden, setFOrden] = useState("");
-  const todas = necesidadesDe(data, sedeIds);
+  // Lo destinado de la bodega (por usar / usado) no es una compra
+  const todas = necesidadesDe(data, sedeIds).filter((r) => !["por_usar", "usado"].includes(r.n.estado));
   const mes = fmtDate(new Date()).slice(0, 7);
   const delMes = todas.filter((r) => (r.n.fecha || "").startsWith(mes));
   const cuenta = (xs, e) => xs.filter((r) => r.n.estado === e).length;
