@@ -5464,14 +5464,20 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     });
     const lista = [];
     grupos.forEach((g, k) => {
-      if (g.enSede && Number(g.enSede.cantidad) > 0) return;   // esta sede lo tiene: se carga como usado
+      /* También lo que esta sede tiene: puede estar destinado a otra orden y
+         hacer falta más. Solo se avisa cuánto hay; no se reserva stock. */
+      const hay = g.enSede ? Number(g.enSede.cantidad) || 0 : 0;
       const ped = pedidosDe(g.nombre);
       lista.push({
         id: g.enSede ? g.enSede.id : `kdx:${k}`, stockId: g.enSede ? g.enSede.id : "", kardex: true,
         nombre: g.enSede ? g.enSede.nombre : g.nombre, unidad: g.enSede ? g.enSede.unidad : g.unidad, cantidad: 0, sku: g.sku,
-        detalle: [g.otras > 0 ? `Sin stock aquí · ${g.otras} ${g.unidad} en otras sedes` : "Sin stock", ped].filter(Boolean).join(" · "),
+        detalle: [hay > 0 ? `Hay ${hay} ${g.enSede.unidad || "u"} en esta bodega (si ya está destinado a otra orden, pídelo igual)`
+          : g.otras > 0 ? `Sin stock aquí · ${g.otras} ${g.unidad} en otras sedes` : "Sin stock", ped].filter(Boolean).join(" · "),
+        _orden: hay > 0 ? 1 : 0,
       });
     });
+    // Primero lo que falta en esta sede; después lo que hay en su bodega
+    lista.sort((a, b) => (a._orden || 0) - (b._orden || 0));
     // Pedidos en curso de material que no está en el kardex
     pedidosAbiertos.forEach(({ n }) => {
       const k = claveArticulo(n.nombre);
@@ -5663,11 +5669,12 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       {tipo === "material" && (
         <>
           <p className="text-[11px]" style={cSlate}>
-            Solo lo que <b>no hay en bodega</b> o no está en el kardex: queda en Pendientes de compra.
-            Lo que sí hay en bodega cárgalo abajo, en “Material usado de bodega”.
+            Lo que hace falta para esta orden: queda en Pendientes de compra con su valor, para planificar el costo.
+            Si el material ya está en bodega y lo vas a usar, cárgalo en “Material usado de bodega”; si lo que hay
+            ya está destinado a otra orden, pídelo aquí igual.
           </p>
           <ListaMateriales materiales={materiales} onChange={setMateriales} pedidosDe={pedidosDe}
-            stock={sinExistencias} textoBoton="Buscar en el kardex (sin existencias) o escribir el material…" />
+            stock={sinExistencias} textoBoton="Buscar en el kardex o escribir el material…" />
         </>
       )}
       {tipo === "espera" && (
