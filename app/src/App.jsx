@@ -7926,30 +7926,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
           onSubmit={novedad.crearCorrectivo} onClose={() => novedad.setNuevo(false)} />
       )}
 
-      {planificar && (() => {
-        const sol = data.solicitudes.find((x) => x.id === planificar);
-        if (!sol) return null;
-        const item = { ...sol, tipo: "correctivo", tarea: sol.descripcion };
-        return (
-          <Modal title={`Planificar ${sol.codigo}`} onClose={() => setPlanificar(null)} wide>
-            <div className="space-y-3 text-left">
-              <p className="text-xs" style={cChar}>{sol.descripcion}</p>
-              <p className="text-[11px]" style={cSlate}>
-                Materiales para esta orden antes de programarla. Lo disponible en la bodega de la sede queda planificado
-                (se descuenta al finalizar); lo que falta pasa a Pendientes de compra. La orden no cambia de estado.
-              </p>
-              {(sol.necesidades || []).length > 0 && (
-                <Field label="Ya planificado o pedido">
-                  <PedidosOrden item={item} acciones={acciones} supervisor />
-                </Field>
-              )}
-              <RegistrarAvance item={item} data={data} acciones={acciones} supervisor soloPlanificar
-                stock={(data.stock || []).filter((x) => x.sedeId === sol.sedeId)}
-                onFinalizada={() => setPlanificar(null)} />
-            </div>
-          </Modal>
-        );
-      })()}
+      {planificar && <ModalPlanificar data={data} acciones={acciones} solicitudId={planificar} supervisor onClose={() => setPlanificar(null)} />}
 
       {activar && (
         <Modal title="Activar actividad" onClose={() => setActivar(null)}>
@@ -8500,17 +8477,6 @@ const ORDEN_ESTADO_SRV = ["por_definir", "por_aprobar", "aprobada", "programada"
 // Orden de los estados de preventivos y correctivos (para ordenar y filtrar la tabla de Actividades)
 const ORDEN_ESTADO_ACT = ["pendiente", "programada", "en_proceso", "espera", "completada"];
 /* Filtro de encabezado por rango de fechas: desde / hasta (ambos opcionales) */
-function FiltroRango({ desde, hasta, onDesde, onHasta, className }) {
-  const st = { ...inputStyle, paddingTop: 2, paddingBottom: 2 };
-  return (
-    <div className="flex flex-col gap-0.5" style={{ minWidth: 108 }}>
-      <input type="date" value={desde} max={hasta || undefined} onChange={(e) => onDesde(e.target.value)}
-        title="Desde" className={className} style={st} />
-      <input type="date" value={hasta} min={desde || undefined} onChange={(e) => onHasta(e.target.value)}
-        title="Hasta" className={className} style={st} />
-    </div>
-  );
-}
 const enRango = (f, desde, hasta) => (!desde || (f && f >= desde)) && (!hasta || (f && f <= hasta));
 
 /* ============================================================================
@@ -8528,6 +8494,114 @@ const TIPOS_ACTIVIDAD = [
 const ESTADOS_FILTRO = [...new Set([...ORDEN_ESTADO_ACT, ...ORDEN_ESTADO_SRV])];
 const ESTADOS_CERRADOS = ["completada", "rechazada"];
 
+/* Planificar un correctivo sin programar: materiales antes de agendarlo.
+   Lo disponible en la bodega de la sede queda por usar; lo que falta pasa a
+   Pendientes de compra. La orden no cambia de estado ni de fecha. */
+function ModalPlanificar({ data, acciones, solicitudId, supervisor, onClose }) {
+  const sol = (data.solicitudes || []).find((x) => x.id === solicitudId);
+  if (!sol) return null;
+  const item = { ...sol, tipo: "correctivo", tarea: sol.descripcion };
+  return (
+    <Modal title={`Planificar ${sol.codigo}`} onClose={onClose} wide>
+      <div className="space-y-3 text-left">
+        <p className="text-xs" style={cChar}>{sol.descripcion}</p>
+        <p className="text-[11px]" style={cSlate}>
+          Materiales para esta orden antes de programarla. Lo disponible en la bodega de la sede queda planificado
+          (se descuenta al finalizar); lo que falta pasa a Pendientes de compra. La orden no cambia de estado.
+        </p>
+        {(sol.necesidades || []).length > 0 && (
+          <Field label="Ya planificado o pedido">
+            <PedidosOrden item={item} acciones={acciones} supervisor={supervisor} />
+          </Field>
+        )}
+        <RegistrarAvance item={item} data={data} acciones={acciones} supervisor={supervisor} soloPlanificar
+          stock={(data.stock || []).filter((x) => x.sedeId === sol.sedeId)}
+          onFinalizada={onClose} />
+      </div>
+    </Modal>
+  );
+}
+
+/* Filtro de encabezado al estilo Excel: un embudo que abre una lista para
+   marcar varios valores ("lista"), buscar texto ("texto") o elegir un día
+   ("fecha"). Sin nada marcado no filtra. El panel es fijo para que la tabla
+   no lo recorte. */
+function FiltroColumna({ tipo = "lista", opciones = [], valor, onChange, titulo }) {
+  const [abierto, setAbierto] = useState(false);
+  const [pos, setPos] = useState({ top: 0, left: 0 });
+  const [q, setQ] = useState("");
+  const btn = useRef(null);
+  const activo = tipo === "lista" ? valor.length > 0 : !!valor;
+  useEffect(() => {
+    if (!abierto) return undefined;
+    const fuera = (e) => { if (!e.target.closest?.("[data-filtro-col]")) setAbierto(false); };
+    const cerrar = () => setAbierto(false);
+    document.addEventListener("mousedown", fuera);
+    window.addEventListener("scroll", fuera, true);
+    window.addEventListener("resize", cerrar);
+    return () => {
+      document.removeEventListener("mousedown", fuera);
+      window.removeEventListener("scroll", fuera, true);
+      window.removeEventListener("resize", cerrar);
+    };
+  }, [abierto]);
+  const abrir = () => {
+    if (!abierto && btn.current) {
+      const r = btn.current.getBoundingClientRect();
+      setPos({ top: r.bottom + 4, left: Math.max(8, Math.min(r.left, window.innerWidth - 248)) });
+      setQ("");
+    }
+    setAbierto(!abierto);
+  };
+  const visibles = opciones.filter((o) => !q.trim() || o.label.toLowerCase().includes(q.trim().toLowerCase()));
+  const alternarOpcion = (k) => onChange(valor.includes(k) ? valor.filter((x) => x !== k) : [...valor, k]);
+  return (
+    <span data-filtro-col className="inline-block">
+      <button ref={btn} type="button" onClick={abrir} title={`Filtrar ${titulo}`} aria-label={`Filtrar ${titulo}`} aria-expanded={abierto}
+        className="p-0.5 rounded" style={{ background: activo ? `${COLORS.orange}1A` : "transparent" }}>
+        <Filter size={11} color={activo ? COLORS.orange : COLORS.slate} fill={activo ? COLORS.orange : "none"} />
+      </button>
+      {abierto && (
+        <div data-filtro-col className="fixed z-50 rounded-md border bg-white shadow-lg p-2 normal-case tracking-normal font-normal text-left"
+          style={{ top: pos.top, left: pos.left, width: 240, borderColor: COLORS.line }}>
+          <p className="text-[10px] font-semibold uppercase mb-1.5" style={cSlate}>{titulo}</p>
+          {tipo === "texto" && (
+            <input autoFocus value={valor} onChange={(e) => onChange(e.target.value)} placeholder="Contiene…"
+              className="w-full border rounded px-2 py-1 text-[11px] bg-white" style={inputStyle} />
+          )}
+          {tipo === "fecha" && (
+            <input type="date" autoFocus value={valor} onChange={(e) => onChange(e.target.value)}
+              className="w-full border rounded px-2 py-1 text-[11px] bg-white" style={inputStyle} />
+          )}
+          {tipo === "lista" && (
+            <>
+              {opciones.length > 8 && (
+                <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar…"
+                  className="w-full border rounded px-2 py-1 text-[11px] bg-white mb-1.5" style={inputStyle} />
+              )}
+              <div className="max-h-52 overflow-y-auto space-y-0.5">
+                {visibles.length === 0 && <p className="text-[11px] py-1" style={cSlate}>Sin opciones.</p>}
+                {visibles.map((o) => (
+                  <label key={o.k} className="flex items-center gap-1.5 text-[11px] px-1 py-0.5 rounded cursor-pointer hover:bg-black/5" style={cChar}>
+                    <input type="checkbox" checked={valor.includes(o.k)} onChange={() => alternarOpcion(o.k)} />
+                    <span className="flex-1 min-w-0 truncate">{o.label}</span>
+                    <span className="text-[10px]" style={cSlate}>{o.n}</span>
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="flex justify-between mt-2">
+            <button type="button" disabled={!activo} onClick={() => onChange(tipo === "lista" ? [] : "")}
+              className="text-[11px] font-semibold disabled:opacity-40" style={cOrange}>Quitar filtro</button>
+            <button type="button" onClick={() => setAbierto(false)} className="text-[11px] font-semibold" style={cSlate}>Cerrar</button>
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
+
 function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = [] }) {
   const esAdmin = rol === "admin";
   const acciones = useAcciones(data, persist, user);
@@ -8539,7 +8613,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const sedesAlcance = esAdmin ? data.sedes : data.sedes.filter((s) => misSedeIds.includes(s.id));
   const idsSede = sedesAlcance.map((s) => s.id);
   const referencia = useMemo(() => referenciasDe(data), [data]);
-  const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
 
   // Tarjetas (multiselección: sin ninguna elegida se ve todo) y rango de fechas
   const [sedesSel, setSedesSel] = useState([]);
@@ -8548,15 +8621,15 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const [hasta, setHasta] = useState(mesFin);
   const [conAbiertas, setConAbiertas] = useState(true);
   // Filtros de los encabezados
-  const [f, setF] = useState({
-    codigo: "", tipo: "todos", sede: "todas", texto: "", crit: "todas", resp: "",
-    solDesde: "", solHasta: "", progDesde: "", progHasta: "", estado: "todos", valor: "todos",
-  });
+  // Listas: vacío = sin filtro; marcar varios valores los incluye
+  const [f, setF] = useState({ codigo: [], tipo: [], sede: [], texto: "", crit: [], prog: "", estado: [], valor: [] });
   const setFiltro = (p) => setF((x) => ({ ...x, ...p }));
   const [orden, setOrden] = useState({ col: "estado", asc: true });
 
   // Ventanas y acciones
   const [abrir, setAbrir] = useState(null);         // { id, tipo } de una orden
+  const [programar, setProgramar] = useState(null);   // id de un correctivo sin programar
+  const [planificar, setPlanificar] = useState(null); // id de un correctivo sin programar: materiales
   const [activar, setActivar] = useState(null);     // preventivo del plan sin orden
   const [modal, setModal] = useState(null);         // servicio: completar / editar
   const [cerrar, setCerrar] = useState(null);       // servicio aprobado: proveedor y fecha
@@ -8628,28 +8701,44 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
 
   /* ---- Tabla: filtros de encabezado y orden ---- */
-  const cod = f.codigo.trim().toLowerCase();
   const txt = f.texto.trim().toLowerCase();
-  const resp = f.resp.trim().toLowerCase();
   const incluye = (vals, q) => vals.some((v) => String(v || "").toLowerCase().includes(q));
   const claves = {
     codigo: (x) => x.codigo || "~", tipo: (x) => x.tipo, sede: (x) => sedeNombre(data.sedes, x.sedeId),
-    titulo: (x) => x.titulo.toLowerCase(), crit: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0), resp: (x) => x.responsable || "~",
-    fSol: (x) => x.fSol || "9999", fProg: (x) => x.fProg || "9999", valor: (x) => x.valor,
+    titulo: (x) => x.titulo.toLowerCase(), crit: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0),
+    fProg: (x) => x.fProg || "9999", valor: (x) => x.valor,
     estado: (x) => `${atrasada(x) ? 0 : 1}${String(ESTADOS_FILTRO.indexOf(x.estado)).padStart(2, "0")}${x.fProg || "9999"}`,
   };
-  const visibles = enFecha
-    .filter(pasaSedes).filter(pasaTipos)
-    .filter((r) => (f.tipo === "todos" || r.tipo === f.tipo)
-      && (f.sede === "todas" || r.sedeId === f.sede)
-      && (!cod || incluye([r.codigo, r.origenCodigo, r.servicioCodigo], cod))
-      && (!txt || incluye([r.titulo, r.detalle, r.ubicacion], txt))
-      && (f.crit === "todas" || (f.crit === "sin" ? !r.criticidad : r.criticidad === f.crit))
-      && (!resp || incluye([r.responsable, r.tipoProveedor], resp))
-      && enRango(r.fSol, f.solDesde, f.solHasta)
-      && enRango(r.fProg, f.progDesde, f.progHasta)
-      && (f.estado === "todos" || (f.estado === "abiertos" ? abierta(r) : f.estado === "atrasadas" ? atrasada(r) : r.estado === f.estado))
-      && (f.valor === "todos" || (f.valor === "con" ? r.valor > 0 : r.valor <= 0)))
+  // Valor de cada fila en las columnas con lista, y cómo se muestra
+  const valorCol = {
+    codigo: (r) => r.codigo || "Sin código", tipo: (r) => r.tipo, sede: (r) => r.sedeId,
+    crit: (r) => r.criticidad || "sin", estado: (r) => r.estado, valor: (r) => (r.valor > 0 ? money(r.valor) : "Sin valor"),
+  };
+  const etiquetaCol = {
+    tipo: (k) => TIPOS_ACTIVIDAD.find((t) => t.id === k)?.label || k,
+    sede: (k) => sedeNombre(data.sedes, k),
+    crit: (k) => (k === "sin" ? "Sin definir" : CRITICIDAD[k]?.label || k),
+    estado: (k) => (k === "__atrasada" ? "Atrasadas" : ESTADOS[k]?.label || k),
+  };
+  const enLista = (col, r) => !f[col].length || f[col].includes(valorCol[col](r))
+    || (col === "estado" && f.estado.includes("__atrasada") && atrasada(r));
+  const baseTabla = enFecha.filter(pasaSedes).filter(pasaTipos);
+  const opcionesDe = (col) => {
+    const cuenta = new Map();
+    baseTabla.forEach((r) => { const k = valorCol[col](r); cuenta.set(k, (cuenta.get(k) || 0) + 1); });
+    const ops = [...cuenta].map(([k, n]) => ({ k, n, label: etiquetaCol[col] ? etiquetaCol[col](k) : String(k) }));
+    if (col === "estado") {
+      ops.sort((a, b) => ESTADOS_FILTRO.indexOf(a.k) - ESTADOS_FILTRO.indexOf(b.k));
+      const n = baseTabla.filter(atrasada).length;
+      if (n) ops.unshift({ k: "__atrasada", n, label: "Atrasadas" });
+      return ops;
+    }
+    return ops.sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true }));
+  };
+  const visibles = baseTabla
+    .filter((r) => ["codigo", "tipo", "sede", "crit", "estado", "valor"].every((c) => enLista(c, r))
+      && (!txt || incluye([r.titulo, r.detalle, r.ubicacion, r.responsable], txt))
+      && (!f.prog || r.fProg === f.prog))
     .sort((a, b) => {
       const k = claves[orden.col];
       const va = k(a); const vb = k(b);
@@ -8750,28 +8839,55 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     setActivar(null);
   };
 
+  /* Programar un correctivo sin agendar (como en Programación) */
+  const pendienteProg = programar ? getPendientes(data).find((p) => p.solicitudId === programar) : null;
+  const confirmarProgramar = ({ tecnicoId, fecha, duracionValor, duracionUnidad }) => {
+    const id = programar;
+    persist((d) => ({
+      ...d,
+      solicitudes: d.solicitudes.map((x) => (x.id === id ? {
+        ...x, tecnicoId, fechaProgramada: fecha, duracionValor, duracionUnidad, estado: fecha ? "programada" : "pendiente",
+        observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(d.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`)]),
+      } : x)),
+    }));
+    setProgramar(null);
+  };
+
   /* ---- Piezas de la tabla ---- */
-  const th = "px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
-  const filtroCls = "w-full border rounded px-1.5 py-1 text-[11px] font-normal normal-case tracking-normal bg-white";
-  const encabezado = (col, label, extra = "") => (
-    <ThOrden col={col} label={label} orden={orden} setOrden={setOrden} className={extra} />
+  const th = "px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
+  // Encabezado: clic en el nombre ordena; el embudo filtra (varios valores, como en Excel)
+  const cab = (col, label, filtro, extra = "") => (
+    <th className={`${th} ${extra}`} style={cSlate}>
+      <span className="inline-flex items-center gap-1">
+        <button type="button" onClick={() => setOrden((o) => ({ col, asc: o.col === col ? !o.asc : true }))}
+          className="uppercase" style={orden.col === col ? cChar : cSlate}>
+          {label}{orden.col === col ? (orden.asc ? " ▲" : " ▼") : ""}
+        </button>
+        {filtro}
+      </span>
+    </th>
   );
-  const celdaFiltro = (children) => <th className="px-2 pb-1.5">{children}</th>;
+  const filtroLista = (col, titulo) => (
+    <FiltroColumna titulo={titulo} opciones={opcionesDe(col)} valor={f[col]} onChange={(v) => setFiltro({ [col]: v })} />
+  );
   const accion = (texto, color, onClick) => (
     <button type="button" onClick={onClick} className="text-[11px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>
   );
   const btnLote = "text-[11px] font-semibold px-2.5 py-1.5 rounded-md text-white disabled:opacity-40";
+  // Tarjetas cortas: título y total en dos líneas, el nº de órdenes al lado
   const tarjeta = ({ clave, activa, color, titulo, n, valor, onClick }) => (
     <button key={clave} type="button" onClick={onClick} aria-pressed={activa}
-      className="text-left rounded-md px-3 py-2 min-w-28 border"
+      className="text-left rounded-md px-2 py-1 border"
       style={{ background: activa ? `${color}14` : "white", borderColor: activa ? color : COLORS.line, borderLeft: `3px solid ${color}` }}>
-      <p className="text-[10px] font-semibold uppercase tracking-wide truncate" style={{ color: activa ? color : COLORS.slate }}>{titulo}</p>
-      <p className="text-sm font-bold" style={cChar}>{esAdmin ? money(valor) : `${n} ${n === 1 ? "orden" : "órdenes"}`}</p>
-      {esAdmin && <p className="text-[9px]" style={cSlate}>{n} {n === 1 ? "orden" : "órdenes"}</p>}
+      <p className="text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap" style={{ color: activa ? color : COLORS.slate }}>{titulo}</p>
+      <p className="text-xs font-bold whitespace-nowrap" style={cChar}>
+        {esAdmin ? money(valor) : n}
+        {esAdmin && <span className="ml-1 text-[9px] font-normal" style={cSlate}>· {n}</span>}
+      </p>
     </button>
   );
   const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
-  const nCols = (esAdmin ? 11 : 10) + (mostrarLote ? 1 : 0);
+  const nCols = (esAdmin ? 9 : 8) + (mostrarLote ? 1 : 0);
   const srvGestion = gestionar && todosSrv.find((x) => x.id === gestionar);
 
   return (
@@ -8802,36 +8918,38 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         </div>
       )}
 
-      {/* Tarjetas: sede, tipo y fechas */}
-      <div>
-        <div className="flex gap-2 flex-wrap items-stretch">
-          {sedesAlcance.length > 1 && sedesAlcance.map((s) => {
-            const r = porSede(s.id);
-            return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor,
-              onClick: () => alternar(sedesSel, setSedesSel, s.id) });
-          })}
+      {/* Tarjetas: sede | tipo | fechas (separadas; en el celular cada grupo ocupa su fila) */}
+      <div className="flex flex-wrap gap-y-2 items-stretch">
+        {sedesAlcance.length > 1 && (
+          <div className="flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r" style={bLine}>
+            {sedesAlcance.map((s) => {
+              const r = porSede(s.id);
+              return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor,
+                onClick: () => alternar(sedesSel, setSedesSel, s.id) });
+            })}
+          </div>
+        )}
+        <div className="flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r" style={bLine}>
           {TIPOS_ACTIVIDAD.map((t) => {
             const r = porTipo(t.id);
             return tarjeta({ clave: t.id, activa: tiposSel.includes(t.id), color: tipoMeta(t.id).color, titulo: t.label, n: r.n, valor: r.valor,
               onClick: () => alternar(tiposSel, setTiposSel, t.id) });
           })}
-          <div className="rounded-md px-3 py-2 border bg-white flex flex-col gap-1" style={{ borderColor: COLORS.line }}>
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Fecha</p>
-              <button type="button" onClick={() => { setDesde(mesIni); setHasta(mesFin); }} className="text-[10px] font-semibold" style={cOrange}>Mes actual</button>
-            </div>
-            <div className="flex items-center gap-1">
-              <input type="date" value={desde} max={hasta || undefined} onChange={(e) => setDesde(e.target.value)}
-                className="border rounded px-1.5 py-0.5 text-[11px] bg-white" style={inputStyle} title="Desde" />
-              <span className="text-[10px]" style={cSlate}>a</span>
-              <input type="date" value={hasta} min={desde || undefined} onChange={(e) => setHasta(e.target.value)}
-                className="border rounded px-1.5 py-0.5 text-[11px] bg-white" style={inputStyle} title="Hasta" />
-            </div>
-            <label className="flex items-center gap-1 text-[10px]" style={cSlate}>
-              <input type="checkbox" checked={conAbiertas} onChange={(e) => setConAbiertas(e.target.checked)} />
-              Incluir abiertas anteriores y sin fecha
-            </label>
+        </div>
+        <div className="rounded-md px-2 py-1 border bg-white flex flex-col gap-0.5" style={{ borderColor: COLORS.line }}>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <p className="text-[9px] font-semibold uppercase tracking-wide" style={cSlate}>Fecha</p>
+            <input type="date" value={desde} max={hasta || undefined} onChange={(e) => setDesde(e.target.value)}
+              className="border rounded px-1 py-0 text-[10px] bg-white" style={inputStyle} title="Desde" />
+            <span className="text-[10px]" style={cSlate}>a</span>
+            <input type="date" value={hasta} min={desde || undefined} onChange={(e) => setHasta(e.target.value)}
+              className="border rounded px-1 py-0 text-[10px] bg-white" style={inputStyle} title="Hasta" />
+            <button type="button" onClick={() => { setDesde(mesIni); setHasta(mesFin); }} className="text-[10px] font-semibold" style={cOrange}>Mes actual</button>
           </div>
+          <label className="flex items-center gap-1 text-[9px]" style={cSlate} title="Muestra también lo abierto de fechas anteriores y lo que aún no tiene fecha">
+            <input type="checkbox" checked={conAbiertas} onChange={(e) => setConAbiertas(e.target.checked)} />
+            Incluir abiertas anteriores y sin fecha
+          </label>
         </div>
       </div>
 
@@ -8864,7 +8982,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       )}
 
       <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-        <table className="w-full text-xs text-left" style={{ minWidth: esAdmin ? 1180 : 1060 }}>
+        <table className="w-full text-xs text-left" style={{ minWidth: esAdmin ? 940 : 820 }}>
           <thead>
             <tr style={{ background: COLORS.cream }}>
               {mostrarLote && (
@@ -8873,55 +8991,15 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                     onChange={() => setSel(todosMarcados ? sel.filter((id) => !srvVisibles.some((r) => r.id === id)) : [...new Set([...sel, ...srvVisibles.map((r) => r.id)])])} />
                 </th>
               )}
-              {encabezado("codigo", "Código")}
-              {encabezado("tipo", "Tipo")}
-              {encabezado("sede", "Sede")}
-              {encabezado("titulo", "Descripción / Trabajo")}
-              {encabezado("crit", "Criticidad")}
-              {encabezado("resp", "Responsable")}
-              {encabezado("fSol", "F. solicitud")}
-              {encabezado("fProg", "F. programada")}
-              {encabezado("estado", "Estado")}
-              {esAdmin && encabezado("valor", "Valor", "text-right")}
+              {cab("codigo", "Código", filtroLista("codigo", "Código"))}
+              {cab("tipo", "Tipo", filtroLista("tipo", "Tipo"))}
+              {cab("sede", "Sede", filtroLista("sede", "Sede"))}
+              {cab("titulo", "Descripción / Trabajo", <FiltroColumna tipo="texto" titulo="Descripción / Trabajo" valor={f.texto} onChange={(v) => setFiltro({ texto: v })} />)}
+              {cab("crit", "Criticidad", filtroLista("crit", "Criticidad"))}
+              {cab("fProg", "F. programada", <FiltroColumna tipo="fecha" titulo="F. programada" valor={f.prog} onChange={(v) => setFiltro({ prog: v })} />)}
+              {cab("estado", "Estado", filtroLista("estado", "Estado"))}
+              {esAdmin && cab("valor", "Valor", filtroLista("valor", "Valor"), "text-right")}
               <th className={th} />
-            </tr>
-            <tr style={{ background: COLORS.cream }}>
-              {mostrarLote && <th className="px-2 pb-1.5" />}
-              {celdaFiltro(<input value={f.codigo} onChange={(e) => setFiltro({ codigo: e.target.value })} placeholder="Código…" className={filtroCls} style={{ ...inputStyle, minWidth: 70 }} />)}
-              {celdaFiltro(
-                <select value={f.tipo} onChange={(e) => setFiltro({ tipo: e.target.value })} className={filtroCls} style={inputStyle}>
-                  <option value="todos">Todos</option>
-                  {TIPOS_ACTIVIDAD.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                </select>)}
-              {celdaFiltro(
-                <select value={f.sede} onChange={(e) => setFiltro({ sede: e.target.value })} className={filtroCls} style={inputStyle}>
-                  <option value="todas">Todas</option>
-                  {sedesAlcance.map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-                </select>)}
-              {celdaFiltro(<input value={f.texto} onChange={(e) => setFiltro({ texto: e.target.value })} placeholder="Buscar…" className={filtroCls} style={inputStyle} />)}
-              {celdaFiltro(
-                <select value={f.crit} onChange={(e) => setFiltro({ crit: e.target.value })} className={filtroCls} style={inputStyle}>
-                  <option value="todas">Todas</option>
-                  {CRITICIDAD_IDS.map((c) => <option key={c} value={c}>{CRITICIDAD[c].label}</option>)}
-                  <option value="sin">Sin definir</option>
-                </select>)}
-              {celdaFiltro(<input value={f.resp} onChange={(e) => setFiltro({ resp: e.target.value })} placeholder="Técnico / proveedor…" className={filtroCls} style={inputStyle} list="responsables-act" />)}
-              {celdaFiltro(<FiltroRango desde={f.solDesde} hasta={f.solHasta} onDesde={(v) => setFiltro({ solDesde: v })} onHasta={(v) => setFiltro({ solHasta: v })} className={filtroCls} />)}
-              {celdaFiltro(<FiltroRango desde={f.progDesde} hasta={f.progHasta} onDesde={(v) => setFiltro({ progDesde: v })} onHasta={(v) => setFiltro({ progHasta: v })} className={filtroCls} />)}
-              {celdaFiltro(
-                <select value={f.estado} onChange={(e) => setFiltro({ estado: e.target.value })} className={filtroCls} style={inputStyle}>
-                  <option value="todos">Todos</option>
-                  <option value="abiertos">Abiertas</option>
-                  <option value="atrasadas">Atrasadas</option>
-                  {ESTADOS_FILTRO.map((e) => <option key={e} value={e}>{ESTADOS[e]?.label || e}</option>)}
-                </select>)}
-              {esAdmin && celdaFiltro(
-                <select value={f.valor} onChange={(e) => setFiltro({ valor: e.target.value })} className={filtroCls} style={inputStyle}>
-                  <option value="todos">Todos</option>
-                  <option value="con">Con valor</option>
-                  <option value="sin">Sin valor</option>
-                </select>)}
-              <th className="px-2 pb-1.5" />
             </tr>
           </thead>
           <tbody>
@@ -8958,11 +9036,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   <td className="px-2 py-1.5">
                     {r.criticidad && CRITICIDAD[r.criticidad] ? <Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip> : <span style={cSlate}>—</span>}
                   </td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={r.responsable ? cChar : cSlate}>
-                    {r.responsable || (esSrv ? "Sin proveedor" : "Sin asignar")}
-                    {esSrv && r.tipoProveedor && <span className="block text-[10px]" style={cSlate}>{r.tipoProveedor}</span>}
-                  </td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{r.fSol || "—"}</td>
                   <td className="px-2 py-1.5 whitespace-nowrap" style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
                     {r.fProg || "—"}
                     {atrasada(r) && <span className="block text-[9px]">{diasAtraso(r)} día(s) de atraso</span>}
@@ -8989,7 +9062,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   )}
                   <td className="px-2 py-1.5 whitespace-nowrap text-right">
                     <div className="flex items-center gap-2 justify-end">
-                      {r.plan ? accion("Activar", COLORS.orange, () => setActivar(r.plan))
+                      {r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan))
                         : esSrv ? (
                           esAdmin ? (
                             <>
@@ -9009,7 +9082,18 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                               <BotonDevolverSolicitud srv={s} acciones={acciones} />
                             </>
                           )
-                        ) : accion("Abrir", COLORS.charcoal, () => setAbrir({ id: r.id, tipo: r.tipo }))}
+                        ) : (
+                          <>
+                            {/* Sin programar: se agenda o se planifican sus materiales, como en Programación */}
+                            {r.tipo === "correctivo" && r.estado === "pendiente" && (
+                              <>
+                                {accion("Programar", COLORS.orange, () => setProgramar(r.id))}
+                                {accion(`Planificar${(r.raw.necesidades || []).some((n) => n.estado !== "cancelado" && !n.noRequerido) ? " ✓" : ""}`, COLORS.charcoal, () => setPlanificar(r.id))}
+                              </>
+                            )}
+                            {accion("Abrir", COLORS.charcoal, () => setAbrir({ id: r.id, tipo: r.tipo }))}
+                          </>
+                        )}
                     </div>
                   </td>
                 </tr>
@@ -9019,7 +9103,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {visibles.length > 0 && (
             <tfoot>
               <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={9 + (mostrarLote ? 1 : 0)} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
+                <td colSpan={7 + (mostrarLote ? 1 : 0)} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
                   {visibles.length} actividad(es)
                   {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
                 </td>
@@ -9029,9 +9113,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
             </tfoot>
           )}
         </table>
-        <datalist id="responsables-act">
-          {[...new Set([...tecnicos.map((u) => u.nombre), ...todosSrv.map((s) => s.proveedor).filter(Boolean)])].map((n) => <option key={n} value={n} />)}
-        </datalist>
       </div>
 
       {novedad.nuevo && (
@@ -9042,6 +9123,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         <Modal title={ordenAbierta.codigo} onClose={() => setAbrir(null)} wide>
           <TarjetaActividad item={{ ...ordenAbierta, tipo: abrir.tipo, ...(abrir.tipo === "correctivo" ? { tarea: ordenAbierta.descripcion } : {}) }}
             data={data} acciones={acciones} rol={esAdmin ? "admin" : "tecnico"} permitirReasignar={esAdmin} abiertoInicial onCompletada={() => setAbrir(null)} />
+        </Modal>
+      )}
+      {planificar && <ModalPlanificar data={data} acciones={acciones} solicitudId={planificar} supervisor={esAdmin} onClose={() => setPlanificar(null)} />}
+      {pendienteProg && (
+        <Modal title="Programar actividad" onClose={() => setProgramar(null)}>
+          <FormActivar item={pendienteProg} data={data} soloTecnico={esAdmin ? undefined : user}
+            onConfirm={confirmarProgramar} onClose={() => setProgramar(null)} />
         </Modal>
       )}
       {activar && (
