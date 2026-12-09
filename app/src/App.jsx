@@ -3904,7 +3904,9 @@ function ConsumoStock({ item, stockSede, onRegistrar, onQuitar, readOnly, soloLi
           )}
 
           <p className="text-[10px] mt-1.5" style={cSlate}>
-            Descuenta de bodega y carga al presupuesto de la sede. No requiere aprobación.
+            {item.estado === "completada"
+              ? "Orden finalizada: cargar descuenta de bodega y quitar devuelve a bodega; el costo se ajusta sin tocar las fechas ni el estado."
+              : "Descuenta de bodega y carga al presupuesto de la sede. No requiere aprobación."}
           </p>
           {stockSede.length === 0 && (
             <p className="text-[10px] mt-1.5" style={cSlate}>
@@ -5304,6 +5306,21 @@ function selloCierre(item, usuarioId, momento = null) {
 
 const cantNum = (v) => Number(String(v ?? "").replace(",", ".")) || 0;
 
+/* Cuando el supervisor corrige la fecha de cierre, la reprogramación
+   automática que ese cierre dejó ("la fecha programada se igualó al día de
+   ejecución") deja de ser cierta: se quita si el trabajo se hizo el día
+   programado (o se reabrió la orden) y se actualiza si se hizo otro día. */
+function ajustarReprogramacionesAuto(reprogs, cierreAnterior, cierreNuevo) {
+  return (reprogs || []).flatMap((r) => {
+    if (!r.automatico || r.fechaNueva !== cierreAnterior) return [r];
+    if (!cierreNuevo || cierreNuevo === r.fechaAnterior) return [];
+    return [{
+      ...r, fechaNueva: cierreNuevo,
+      motivo: cierreNuevo < r.fechaAnterior ? "Ejecutada antes de lo programado" : "Ejecutada después de lo programado",
+    }];
+  });
+}
+
 /* "¿Realizada en otra fecha?": el técnico a veces registra en la app después
    de hacer el trabajo (sin señal, sin batería…). Puede indicar el momento
    real, hasta DIAS_ATRAS días antes, nunca en el futuro ni antes del reporte.
@@ -6071,6 +6088,11 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
       patch.fechaCompletada = "";
       patch.horaCompletada = "";
     }
+    // Corregir la fecha de cierre deshace la reprogramación automática que dejó el cierre anterior
+    if (corrige && item.fechaCompletada && patch.fechaCompletada !== item.fechaCompletada
+      && (item.reprogramaciones || []).some((r) => r.automatico)) {
+      patch.reprogramaciones = ajustarReprogramacionesAuto(patch.reprogramaciones || item.reprogramaciones, item.fechaCompletada, patch.fechaCompletada);
+    }
     /* El supervisor corrige registros de captura, así que sus cambios de datos
        no se anotan en el historial. Los movimientos del técnico sí. */
     /* Los dos guardados deben ir en orden: si se disparan a la vez, ambos
@@ -6477,9 +6499,12 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
               puede gastar material que ya existe en la bodega de su sede.
               Antes estaba limitado a preventivas, así que en correctivos y
               servicios solo aparecía la opción de material nuevo. */}
+          {/* En modo corrección el supervisor también corrige el consumo de una
+              orden finalizada: ajusta la bodega y el costo sin reabrir la orden,
+              así no se vuelve a sellar el cierre ni cambian las fechas. */}
           <ConsumoStock item={item} stockSede={stockSede}
             onRegistrar={registrarConsumo} onQuitar={quitarConsumo}
-            readOnly={item.estado === "completada"} soloLista={!corrige} />
+            readOnly={item.estado === "completada" && !corrige} soloLista={!corrige} />
 
           {esServ && (
             <div className="rounded-md p-2.5 flex items-center justify-between gap-2" style={{ background: COLORS.cream }}>
