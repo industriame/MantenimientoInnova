@@ -3450,6 +3450,9 @@ function PedidosOrden({ item, acciones, supervisor }) {
   const pedidos = item.necesidades || [];
   if (!pedidos.length) return null;
   const abierto = (n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido;
+  /* El técnico corrige su planificación: anula lo que aún no se compró
+     (pendiente) o no se usó de bodega (por usar). Lo comprado, solo el supervisor. */
+  const puedeAnular = (n) => abierto(n) && (supervisor || ["pendiente", "por_usar"].includes(n.estado));
   const anular = async (n) => {
     setAnulando(null);
     const ahora = new Date();
@@ -3473,7 +3476,7 @@ function PedidosOrden({ item, acciones, supervisor }) {
               <span className="text-[10px]" style={cSlate}> · {String(n.fecha || "").split("-").reverse().join("/")} {n.hora || ""}</span>
             </span>
             <Chip color={e.color}>{n.noRequerido && n.estado !== "cancelado" ? "Anulado · a bodega" : e.label}</Chip>
-            {supervisor && abierto(n) && (anulando === n.id ? (
+            {puedeAnular(n) && (anulando === n.id ? (
               <span className="flex items-center gap-1 shrink-0 text-[10px] font-semibold">
                 <button type="button" onClick={() => anular(n)} style={{ color: COLORS.rojo }}>Anular</button>
                 <button type="button" onClick={() => setAnulando(null)} style={cSlate}>No</button>
@@ -6436,7 +6439,8 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           </Field>}
 
           {(item.necesidades || []).length > 0 && (
-            <Field label="Material pedido" hint={esSupervisor ? "Para quitar un pedido que sobra, anúlalo aquí: borrar la línea de la bitácora no lo anula." : undefined}>
+            <Field label="Material pedido" hint={esSupervisor ? "Para quitar un pedido que sobra, anúlalo aquí: borrar la línea de la bitácora no lo anula."
+              : "Puedes anular lo que aún no se compró o no se usó de bodega; para cambiar una cantidad, anula y vuelve a planificar."}>
               <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
             </Field>
           )}
