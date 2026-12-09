@@ -1162,7 +1162,7 @@ function getPendientes(data) {
       solicitanteId: s.solicitanteId, fecha: s.fecha, hora: s.hora,
       // La foto y el detalle viajan al pendiente: el técnico necesita verlos
       // antes de activar, para saber qué llevar y cuánto tiempo estimar
-      fotoSolicitante: s.fotoSolicitante || "", descripcion: s.descripcion,
+      fotoSolicitante: s.fotoSolicitante || "", fotosSolicitante: s.fotosSolicitante || [], descripcion: s.descripcion,
       sedeId: s.sedeId, faseId: s.faseId, activoId: s.activoId,
       necesidades: s.necesidades || [],
     });
@@ -1586,7 +1586,7 @@ function servicioASolicitud(srv, log, linea = "") {
     tecnicoId: prev.tecnicoId || srv.tecnicoId || "",
     fechaCompletada: "", horaCompletada: "",
     foto: fotosDe({ ...srv, tipo: "servicio" })[0] || "",
-    fotoSolicitante: fotoSolicitudDe(srv),
+    ...patchFotosSolicitud(fotosSolicitudDe(srv)),
     observaciones: conRegistro(srv.observaciones, [linea]),
     log: [...(srv.log || []), log],
   };
@@ -2513,6 +2513,16 @@ function fotoSolicitudDe(item) {
   return item?.fotoSolicitante || (item?.desdeSolicitud ? item.foto : "") || "";
 }
 
+/* Fotos que trae la solicitud. Antes una sola ("fotoSolicitante"); ahora
+   pueden ser varias ("fotosSolicitante"). "fotoSolicitante" sigue siendo la
+   primera, para los registros y reportes anteriores. */
+function fotosSolicitudDe(item) {
+  if (Array.isArray(item?.fotosSolicitante) && item.fotosSolicitante.length) return item.fotosSolicitante.filter(Boolean);
+  const una = fotoSolicitudDe(item);
+  return una ? [una] : [];
+}
+const patchFotosSolicitud = (fotos) => ({ fotosSolicitante: fotos, fotoSolicitante: fotos[0] || "" });
+
 /* Patch para guardar la evidencia: en órdenes y solicitudes "foto" sigue
    siendo la primera, para los reportes y registros anteriores. */
 function patchFotos(item, fotos) {
@@ -2897,11 +2907,7 @@ function DetalleActividad({ item, data, onClose }) {
         </p>
       )}
 
-      {item.fotoSolicitante && (
-        <Field label="Foto del solicitante">
-          <img src={item.fotoSolicitante} alt="Reportado por el solicitante" className="rounded-md max-h-56 border w-full object-contain" style={bLine} />
-        </Field>
-      )}
+      <FotosEvidencia fotos={fotosSolicitudDe(item)} readOnly label="Fotos del solicitante" />
 
       <FotosEvidencia fotos={fotosDe(item)} readOnly />
     </div>
@@ -2914,9 +2920,7 @@ function DetalleActividad({ item, data, onClose }) {
    es la fecha programada y el reporte está en fechaReporte/horaReporte. */
 function FichaServicio({ srv, data, costos = true }) {
   const [prog, setProg] = useState("");
-  const [ampliada, setAmpliada] = useState(false);
   const novedad = novedadServicio(srv);
-  const fotoSol = fotoSolicitudDe(srv);
   const aprobado = srv.presupuestoAprobado != null && !["por_definir", "por_aprobar"].includes(srv.estado);
 
   const pdf = async () => {
@@ -2983,13 +2987,7 @@ function FichaServicio({ srv, data, costos = true }) {
       {bloque("Novedades del servicio", srv.resolucion)}
       {srv.motivoRechazo && bloque("Motivo del rechazo", srv.motivoRechazo, `${COLORS.rojo}12`)}
 
-      {fotoSol && (
-        <Field label="Foto de la solicitud">
-          <img src={fotoSol} alt="Foto de la solicitud" onClick={() => setAmpliada(true)}
-            className="rounded-md max-h-48 border w-full object-contain cursor-zoom-in" style={bLine} />
-          {ampliada && <ImagenAmpliada src={fotoSol} onClose={() => setAmpliada(false)} />}
-        </Field>
-      )}
+      <FotosEvidencia fotos={fotosSolicitudDe(srv)} readOnly label="Fotos de la solicitud" />
       <FotosEvidencia fotos={fotosDe({ ...srv, tipo: "servicio" })} readOnly />
 
       <button onClick={pdf} disabled={!!prog}
@@ -4471,7 +4469,7 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar }) {
           </div>
 
           <div className="flex flex-col items-end gap-1 shrink-0">
-            {s.fotoSolicitante && <Camera size={12} color={COLORS.slate} title="Tiene foto" />}
+            {fotosSolicitudDe(s).length > 0 && <Camera size={12} color={COLORS.slate} title="Tiene foto" />}
             <button onClick={() => setAbierta(!abierta)} title="Ver toda la información"
               className="opacity-60 hover:opacity-100">
               <Info size={15} color={COLORS.slate} />
@@ -4517,16 +4515,8 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar }) {
             </p>
           )}
 
-          {puedeEditarFoto ? (
-            <FotoUploader foto={s.fotoSolicitante} label="Foto que enviaste" carpeta="solicitudes"
-              onChange={(foto) => onActualizar({ fotoSolicitante: foto })} />
-          ) : s.fotoSolicitante && (
-            <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wide mb-1" style={cSlate}>Foto que enviaste</p>
-              <img src={s.fotoSolicitante} alt="Foto de la solicitud"
-                className="rounded-md max-h-48 border w-full object-contain" style={bLine} />
-            </div>
-          )}
+          <FotosEvidencia fotos={fotosSolicitudDe(s)} readOnly={!puedeEditarFoto} label="Fotos que enviaste" carpeta="solicitudes"
+            onChange={(fotos) => onActualizar(patchFotosSolicitud(fotos))} />
 
           <FotosEvidencia fotos={fotosDe(s)} readOnly />
 
@@ -4567,7 +4557,7 @@ function FormReportarNovedad({
   const [activoId, setActivoId] = useState(ubicacion?.activoId || "");
   const [descripcion, setDescripcion] = useState("");
   const [criticidad, setCriticidad] = useState("");
-  const [foto, setFoto] = useState("");
+  const [fotos, setFotos] = useState([]);
   const [solicitanteId, setSolicitanteId] = useState(user.id);
   const [enviando, setEnviando] = useState(false);
 
@@ -4667,7 +4657,7 @@ function FormReportarNovedad({
         </div>
       </Field>
 
-      <FotoUploader foto={foto} onChange={setFoto} label="Foto de la novedad (opcional)" carpeta="solicitudes" />
+      <FotosEvidencia fotos={fotos} onChange={setFotos} label="Fotos de la novedad (opcional)" carpeta="solicitudes" />
 
       {/* Se espera la confirmación de guardado antes de cerrar: antes el modal
           se cerraba de inmediato y, si el envío fallaba, la novedad se perdía
@@ -4676,7 +4666,7 @@ function FormReportarNovedad({
         onClick={async () => {
           setEnviando(true);
           try {
-            await onSubmit({ sedeId, faseId, activoId, descripcion, criticidad, foto, solicitanteId });
+            await onSubmit({ sedeId, faseId, activoId, descripcion, criticidad, fotos, solicitanteId });
             onClose();
           } finally {
             setEnviando(false);
@@ -5006,7 +4996,7 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
       fechaProgramada: "", fechaCompletada: "",
       observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
         ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
-      foto: "", fotoSolicitante: form.foto || "", resolucion: "",
+      foto: "", ...patchFotosSolicitud(form.fotos || []), resolucion: "",
       materiales: [], materialesEstado: "",
       calificacion: 0, comentarioCalif: "",
     };
@@ -6485,14 +6475,8 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             <Field label={esServ ? "Novedades del servicio" : "Resolución"}><ReadOnly>{item.resolucion}</ReadOnly></Field>
           )}
 
-          {corrige ? (
-            <FotoUploader foto={item.fotoSolicitante} label="Foto del solicitante" carpeta="solicitudes"
-              onChange={(foto) => acciones.updateActividad(item, { fotoSolicitante: foto }, { sinRegistro: true })} />
-          ) : item.fotoSolicitante && (
-            <Field label="Foto del solicitante">
-              <img src={item.fotoSolicitante} alt="Reportado por el solicitante" className="rounded-md max-h-40 border" style={bLine} />
-            </Field>
-          )}
+          <FotosEvidencia fotos={fotosSolicitudDe(item)} readOnly={!corrige} label="Fotos del solicitante" carpeta="solicitudes"
+            onChange={(fotos) => acciones.updateActividad(item, patchFotosSolicitud(fotos), { sinRegistro: true })} />
           <FotosEvidencia fotos={fotosDe(item)} onChange={(fotos) => acciones.updateActividad(item, patchFotos(item, fotos))}
             carpeta={esPrev ? "ordenes" : esServ ? "servicios" : "solicitudes"} />
           {/* Consumo de bodega aplica a los tres tipos: cualquier actividad
@@ -6707,7 +6691,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
       fechaProgramada: "", fechaCompletada: "",
       observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
         ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
-      foto: "", fotoSolicitante: form.foto || "", resolucion: "",
+      foto: "", ...patchFotosSolicitud(form.fotos || []), resolucion: "",
       materiales: [], materialesEstado: "", consumos: [], reprogramaciones: [],
       calificacion: 0, comentarioCalif: "",
     };
@@ -7482,12 +7466,7 @@ function FormActivar({ item, data, onConfirm, onClose, soloTecnico }) {
         )}
       </div>
 
-      {item.fotoSolicitante && (
-        <Field label="Foto del solicitante">
-          <img src={item.fotoSolicitante} alt="Reportado por el solicitante"
-            className="rounded-md max-h-48 border w-full object-contain" style={bLine} />
-        </Field>
-      )}
+      <FotosEvidencia fotos={fotosSolicitudDe(item)} readOnly label="Fotos del solicitante" />
 
       {soloTecnico ? (
         <div className="text-xs rounded-md p-2.5" style={{ background: COLORS.cream, color: COLORS.slate }}>
@@ -8244,7 +8223,7 @@ function useReportarNovedad(data, persistYa, user) {
       fechaProgramada: "", fechaCompletada: "",
       observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
         ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
-      foto: "", fotoSolicitante: form.foto || "", resolucion: "",
+      foto: "", ...patchFotosSolicitud(form.fotos || []), resolucion: "",
       materiales: [], materialesEstado: "",
       consumos: [], reprogramaciones: [], calificacion: 0, comentarioCalif: "",
     };
@@ -8542,7 +8521,7 @@ function FormEditarServicio({ srv, data, onSave, onClose }) {
     horaCompletada: srv.horaCompletada || "",
     resolucion: srv.resolucion || "",
     motivoRechazo: srv.motivoRechazo || "",
-    fotoSolicitante: fotoSolicitudDe(srv),
+    fotoSolicitante: fotoSolicitudDe(srv), fotosSolicitante: fotosSolicitudDe(srv),
     fotos: fotosDe({ ...srv, tipo: "servicio" }),
   }));
   const set = (patch) => setF((x) => ({ ...x, ...patch }));
@@ -8607,7 +8586,7 @@ function FormEditarServicio({ srv, data, onSave, onClose }) {
           </select>
         </Field>
       </div>
-      {f.fotoSolicitante && <FotoUploader foto={f.fotoSolicitante} onChange={(v) => set({ fotoSolicitante: v })} label="Foto de la solicitud" carpeta="solicitudes" />}
+      {fotosSolicitudDe(f).length > 0 && <FotosEvidencia fotos={fotosSolicitudDe(f)} onChange={(v) => set(patchFotosSolicitud(v))} label="Fotos de la solicitud" carpeta="solicitudes" />}
 
       <Field label="Trabajo a realizar">
         <input value={f.trabajo} onChange={(e) => set({ trabajo: e.target.value })} className={inputCls} style={inputStyle} />
@@ -12542,7 +12521,7 @@ ${secciones || `<section class="pagina">${cabecera(titulo)}<p>Sin lecturas.</p><
    object-fit, que html2canvas no respeta). Requiere FOTOS_CSS en el documento. */
 function listaFotos(item) {
   return [
-    ...(fotoSolicitudDe(item) ? [{ src: fotoSolicitudDe(item), pie: "Reportado por el solicitante" }] : []),
+    ...fotosSolicitudDe(item).map((src, i, arr) => ({ src, pie: `Reportado por el solicitante${arr.length > 1 ? ` ${i + 1}` : ""}` })),
     ...fotosDe(item).map((src, i, arr) => ({ src, pie: `Evidencia del técnico${arr.length > 1 ? ` ${i + 1}` : ""}` })),
   ];
 }
