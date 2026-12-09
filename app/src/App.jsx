@@ -7538,7 +7538,7 @@ function TarjetaAgenda({ act, data, onEditar, ocultarCosto, verValor, referencia
           const v = referencia ? valorOrden(act, referencia, data.servicios || []) : { total: costoConsumos(act), usado: costoConsumos(act), pedido: 0, servicio: 0 };
           return v.total > 0 ? (
             <span className="text-[11px] font-bold shrink-0" style={cOrange}
-              title={`Materiales: usado ${money(v.usado)} · planificado o pedido ${money(v.pedido)}${v.servicio > 0 ? ` · servicio ${money(v.servicio)}` : ""}`}>{money(v.total)}</span>
+              title={`Materiales: usado ${money(v.usado)} · planificado o pedido ${money(v.pedido)}${v.servicio > 0 ? ` · servicio aparte ${money(v.servicio)}` : ""}`}>{money(v.total)}</span>
           ) : null;
         })()}
       </div>
@@ -9187,12 +9187,14 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
                   return (
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">
                       {m.total > 0 ? <span className="font-bold" style={cOrange}>{money(m.total)}</span> : <span style={cSlate}>—</span>}
-                      {[m.usado > 0 && `usado ${money(m.usado)}`, m.pedido > 0 && `material ${money(m.pedido)}`, m.servicio > 0 && `${m.servicios.join(", ") || "servicio"} ${money(m.servicio)}`]
-                        .filter(Boolean).length > 1 || m.servicio > 0 ? (
-                        <span className="block text-[9px]" style={cSlate}>
-                          {[m.usado > 0 && `usado ${money(m.usado)}`, m.pedido > 0 && `material ${money(m.pedido)}`, m.servicio > 0 && `${m.servicios.join(", ") || "servicio"} ${money(m.servicio)}`].filter(Boolean).join(" · ")}
+                      {m.usado > 0 && m.pedido > 0 ? (
+                        <span className="block text-[9px]" style={cSlate}>usado {money(m.usado)} · por usar {money(m.pedido)}</span>
+                      ) : m.pedido > 0 && <span className="block text-[9px]" style={cSlate}>material por usar</span>}
+                      {m.servicio > 0 && (
+                        <span className="block text-[9px] font-semibold" style={{ color: "#7B5EA7" }} title="El servicio se lleva aparte: no se suma al valor de la orden">
+                          aparte: {m.servicios.join(", ") || "servicio"} {money(m.servicio)}
                         </span>
-                      ) : m.pedido > 0 && <span className="block text-[9px]" style={cSlate}>material (ref.)</span>}
+                      )}
                     </td>
                   );
                 })()}
@@ -10505,13 +10507,14 @@ function valorMaterialesOrden(item, referencia) {
    lo presupuestado (un servicio rechazado no suma). */
 const valorServicioPlan = (s) => (s.estado === "rechazada" ? 0 : Number(s.presupuestoAprobado ?? s.presupuesto) || 0);
 
-/* Valor total de una orden: materiales + los servicios que nacieron de ella
-   (Requiere servicio). Ej.: SOL-0307 con su material usado y SRV-0007. */
+/* Valor de una orden: solo sus materiales. Los servicios que nacieron de
+   ella (Requiere servicio) se informan aparte y NO se suman: el servicio
+   puede rechazarse o cancelarse, pero la orden sí generó actividad.
+   Ej.: SOL-0307 vale $2.00 y SRV-0007 aparte $546.00. */
 function valorOrden(item, referencia, servicios = []) {
   const m = valorMaterialesOrden(item, referencia);
-  const suyos = servicios.filter((s) => s.origenId === item.id || (item.servicioId && s.id === item.servicioId));
-  const servicio = [...new Map(suyos.map((s) => [s.id, s])).values()].reduce((a, s) => a + valorServicioPlan(s), 0);
-  return { ...m, servicio, servicios: suyos.map((s) => s.codigo).filter(Boolean), total: m.total + servicio };
+  const suyos = [...new Map(servicios.filter((s) => s.origenId === item.id || (item.servicioId && s.id === item.servicioId)).map((s) => [s.id, s])).values()];
+  return { ...m, servicio: suyos.reduce((a, s) => a + valorServicioPlan(s), 0), servicios: suyos.map((s) => s.codigo).filter(Boolean) };
 }
 
 // Encabezado de tabla que ordena al hacer clic (▲/▼)
