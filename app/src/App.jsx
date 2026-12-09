@@ -3320,31 +3320,6 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
   );
 }
 
-/* Sección plegable por estado. Cada etapa se abre y cierra por separado para
-   que la pestaña no crezca sin control cuando hay muchas actividades. */
-function SeccionPlegable({ titulo, count, color, nota, defaultOpen = false, children }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const c = color || COLORS.slate;
-  return (
-    <div className="border rounded-md overflow-hidden" style={{ borderColor: COLORS.line, borderLeft: `3px solid ${c}` }}>
-      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-2.5 py-2"
-        style={{ background: open ? COLORS.paper : "white" }}>
-        {open ? <ChevronDown size={13} color={COLORS.slate} /> : <ChevronRight size={13} color={COLORS.slate} />}
-        <span className="text-xs font-bold uppercase tracking-wide flex-1 text-left" style={{ color: c }}>
-          {titulo}
-        </span>
-        <Chip color={count > 0 ? c : COLORS.slate}>{count}</Chip>
-      </button>
-      {open && (
-        <div className="p-2" style={{ borderTop: `1px solid ${COLORS.line}` }}>
-          {nota && <p className="text-[11px] mb-1.5" style={cSlate}>{nota}</p>}
-          <div className="space-y-1.5">{children}</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /* ============================================================================
    HISTORIAL DE LA ORDEN
    Todo cambio queda registrado, pero fuera de la vista principal: se consulta
@@ -6729,7 +6704,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
             style={{ borderColor: COLORS.orange, color: COLORS.orange, background: "white" }}>
             <Plus size={14} /> Reportar novedad
           </button>
-          <TecnicoMisActividades data={data} persist={persist} user={user} misSedeIds={misSedeIds} />
+          <VistaActividades data={data} persist={persist} persistYa={persistYa} user={user} rol="tecnico" misSedeIds={misSedeIds} />
         </div>
       )}
 
@@ -6744,6 +6719,13 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
       {tab === "programacion" && (
         <PanelProgramacion data={data} sedes={misSedes} pendientes={pendientes} onActivar={setActivar}
           tecnicoDefault={user.id} onEditar={setEjecutar} ocultarCosto
+          extraCabecera={(
+            <button onClick={() => setHallazgo(true)}
+              className="ml-1 flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-white"
+              style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
+              <Plus size={12} /> Reportar novedad
+            </button>
+          )}
           nota="Sin programar en tus sedes. Al activar una queda asignada a ti y aparece en el calendario." />
       )}
 
@@ -7992,214 +7974,6 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
   );
 }
 
-/* ============================================================================
-   14. ADMIN · Correctivos y control de costos
-   ========================================================================= */
-
-/* ============================================================================
-   14b. TÉCNICO · "Mis actividades", con el mismo agrupado por etapa que ve
-   el supervisor (Programadas, En ejecución, Resueltas),
-   pero solo con lo suyo, rol="tecnico" (sin permisos de corrección), y los
-   servicios sin mostrar el valor — el técnico solo ve qué le toca ejecutar.
-   ========================================================================= */
-function TecnicoPreventivos({ data, acciones, ordenes }) {
-
-  const programadas = [...ordenes].filter((o) => o.estado === "programada")
-    .sort((a, b) => (a.fechaProgramada || "").localeCompare(b.fechaProgramada || ""));
-  const enEjecucion = [...ordenes].filter((o) => ["en_proceso", "espera"].includes(o.estado))
-    .sort((a, b) => (a.fechaProgramada || "").localeCompare(b.fechaProgramada || ""));
-  const finalizadas = [...ordenes].filter((o) => o.estado === "completada")
-    .sort((a, b) => (b.fechaCompletada || "").localeCompare(a.fechaCompletada || ""));
-
-  const tarjeta = (o) => <TarjetaActividad key={o.id} item={{ ...o, tipo: "preventivo" }} data={data} acciones={acciones} rol="tecnico" />;
-
-  return (
-    <div className="space-y-3">
-      <SeccionPlegable titulo="Programadas" count={programadas.length} color={COLORS.ambar} defaultOpen>
-        {programadas.map(tarjeta)}
-        {programadas.length === 0 && <Empty>Sin preventivos programados.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="En Ejecución" count={enEjecucion.length} color={COLORS.orange} defaultOpen>
-        {enEjecucion.map(tarjeta)}
-        {enEjecucion.length === 0 && <Empty>Sin preventivos en ejecución.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="Resueltas" count={finalizadas.length} color={COLORS.verde} defaultOpen={false}>
-        {finalizadas.slice(0, 5).map(tarjeta)}
-        {finalizadas.length > 5 && <p className="text-[11px] text-center" style={cSlate}>{finalizadas.length - 5} más en Reportes.</p>}
-        {finalizadas.length === 0 && <Empty>Aún no hay preventivos resueltos.</Empty>}
-      </SeccionPlegable>
-    </div>
-  );
-}
-
-function TecnicoCorrectivos({ data, acciones, solicitudes }) {
-
-  // Reportadas en sus sedes, aún sin fecha asignada
-  const sinProgramar = [...solicitudes].filter((s) => s.estado === "pendiente")
-    .sort((a, b) => (CRITICIDAD[b.criticidad]?.nivel || 0) - (CRITICIDAD[a.criticidad]?.nivel || 0));
-  const programadas = [...solicitudes].filter((s) => s.estado === "programada")
-    .sort((a, b) => (a.fechaProgramada || "").localeCompare(b.fechaProgramada || ""));
-  const enEjecucion = [...solicitudes].filter((s) => ["en_proceso", "espera"].includes(s.estado))
-    .sort((a, b) => (a.fechaProgramada || "").localeCompare(b.fechaProgramada || ""));
-  const finalizadas = [...solicitudes].filter((s) => s.estado === "completada")
-    .sort((a, b) => (b.fechaCompletada || "").localeCompare(a.fechaCompletada || ""));
-
-  const tarjeta = (s) => <TarjetaActividad key={s.id} item={{ ...s, tipo: "correctivo", tarea: s.descripcion }} data={data} acciones={acciones} rol="tecnico" />;
-
-  return (
-    <div className="space-y-3">
-      <SeccionPlegable titulo="Sin Programar" count={sinProgramar.length} color={COLORS.slate} defaultOpen
-        nota="Reportadas en tus sedes, aún sin fecha. Se programan desde Programación.">
-        {sinProgramar.map(tarjeta)}
-        {sinProgramar.length === 0 && <Empty>Nada esperando programación.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="Programadas" count={programadas.length} color={COLORS.ambar} defaultOpen>
-        {programadas.map(tarjeta)}
-        {programadas.length === 0 && <Empty>Sin correctivos programados.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="En Ejecución" count={enEjecucion.length} color={COLORS.orange} defaultOpen>
-        {enEjecucion.map(tarjeta)}
-        {enEjecucion.length === 0 && <Empty>Sin correctivos en ejecución.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="Resueltas" count={finalizadas.length} color={COLORS.verde} defaultOpen={false}>
-        {finalizadas.slice(0, 5).map(tarjeta)}
-        {finalizadas.length > 5 && <p className="text-[11px] text-center" style={cSlate}>{finalizadas.length - 5} más en Reportes.</p>}
-        {finalizadas.length === 0 && <Empty>Aún no hay correctivos resueltos.</Empty>}
-      </SeccionPlegable>
-    </div>
-  );
-}
-
-/* Igual estructura visual que AdminServicios, pero sin mostrar ningún monto:
-   el técnico solo necesita saber qué servicio le toca ejecutar y cuándo. */
-function TecnicoServicios({ data, servicios, acciones }) {
-  // Lo que aún está en trámite con el supervisor o el cliente
-  const enTramite = servicios.filter((s) => ["por_definir", "por_aprobar", "aprobada"].includes(s.estado));
-  const programados = servicios.filter((s) => s.estado === "programada");
-  const enEjecucion = servicios.filter((s) => s.estado === "en_proceso");
-  const finalizados = [...servicios].filter((s) => s.estado === "completada")
-    .sort((a, b) => (b.fechaCompletada || "").localeCompare(a.fechaCompletada || ""));
-
-  const tarjeta = (srv) => (
-    <div key={srv.id} className="border rounded-md p-2.5" style={{ ...cardStyle, borderLeft: `3px solid ${ESTADOS[srv.estado]?.color || COLORS.line}` }}>
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[10px] font-bold" style={cChar}>{srv.codigo}</span>
-            <EstadoChip estado={srv.estado} />
-            {srv.tipoProveedor && <Chip>{srv.tipoProveedor}</Chip>}
-          </div>
-          <p className="text-sm font-semibold mt-1" style={cChar}>{tituloServicio(srv)}</p>
-          <p className="text-xs" style={cSlate}>{ubicacionTexto(data.sedes, srv)}</p>
-          <p className="text-[11px] mt-1" style={cSlate}>
-            {srv.proveedor || "Proveedor por definir"}{srv.fecha ? ` · ${srv.fecha}` : " · sin fecha"}
-          </p>
-        </div>
-        <BotonDetalle item={{ ...srv, tipo: "servicio", tarea: tituloServicio(srv), fechaProgramada: srv.fecha, ocultarCosto: true }} size={13} />
-      </div>
-      <BotonDevolverSolicitud srv={srv} acciones={acciones} />
-    </div>
-  );
-
-  return (
-    <div className="space-y-3">
-      <SeccionPlegable titulo="En trámite (supervisor / cliente)" count={enTramite.length} color={ESTADOS.por_aprobar.color}
-        nota="Por definir, en aprobación del cliente o aprobados sin fecha. El supervisor asigna proveedor y fecha.">
-        {enTramite.map(tarjeta)}
-        {enTramite.length === 0 && <Empty>Nada en trámite.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="Programados" count={programados.length} color={COLORS.ambar} defaultOpen>
-        {programados.map(tarjeta)}
-        {programados.length === 0 && <Empty>Sin servicios programados.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="En Ejecución" count={enEjecucion.length} color={COLORS.orange} defaultOpen>
-        {enEjecucion.map(tarjeta)}
-        {enEjecucion.length === 0 && <Empty>Sin servicios en ejecución.</Empty>}
-      </SeccionPlegable>
-      <SeccionPlegable titulo="Finalizados" count={finalizados.length} color={COLORS.verde} defaultOpen={false}>
-        {finalizados.slice(0, 5).map(tarjeta)}
-        {finalizados.length > 5 && <p className="text-[11px] text-center" style={cSlate}>{finalizados.length - 5} más en Reportes.</p>}
-        {finalizados.length === 0 && <Empty>Aún no hay servicios finalizados.</Empty>}
-      </SeccionPlegable>
-    </div>
-  );
-}
-
-/* Búsqueda general sobre una actividad: código, textos y ubicación. */
-function coincideBusqueda(x, data, q) {
-  const t = (q || "").trim().toLowerCase();
-  if (!t) return true;
-  return [x.codigo, x.tarea, x.descripcion, x.trabajo, x.detalle, x.proveedor, x.tipoProveedor,
-    x.observaciones, x.resolucion, ubicacionTexto(data.sedes, x),
-    x.solicitanteId ? usuarioNombre(data.usuarios, x.solicitanteId) : ""]
-    .some((v) => (v || "").toLowerCase().includes(t));
-}
-
-/* Filtro por sede y búsqueda general, igual que en Preventivos. */
-function FiltroSedeBusqueda({ sedes, fSede, setFSede, q, setQ, todas = "Todas las sedes", placeholder = "Buscar por código, descripción o ubicación…" }) {
-  return (
-    <div className="flex gap-2 flex-wrap">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder}
-        className="flex-1 min-w-44 border rounded-md px-3 py-2 text-sm outline-none" style={inputStyle} />
-      {sedes.length > 1 && (
-        <select value={fSede} onChange={(e) => setFSede(e.target.value)}
-          className="border rounded-md px-2 py-2 text-sm bg-white" style={inputStyle}>
-          <option value="todas">{todas}</option>
-          {sedes.map((s) => <option key={s.id} value={s.id}>{s.nombre}</option>)}
-        </select>
-      )}
-    </div>
-  );
-}
-
-function TecnicoMisActividades({ data, persist, user, misSedeIds }) {
-  const acciones = useAcciones(data, persist, user);
-  const [sub, setSub] = useState("preventivos");
-  const [fSede, setFSede] = useState("todas");
-  const [q, setQ] = useState("");
-
-  // Sedes asignadas al técnico, para poder acotar la vista a una sola
-  const misSedes = (data.sedes || []).filter((s) => misSedeIds.includes(s.id));
-  const enSede = (x) => (fSede === "todas" || x.sedeId === fSede) && coincideBusqueda(x, data, q);
-
-  const misOrdenes = data.ordenes.filter((o) => o.tecnicoId === user.id && enSede(o));
-  const misSolicitudes = data.solicitudes.filter((s) => s.tecnicoId === user.id && enSede(s));
-  const misServicios = (data.servicios || []).filter((s) => misSedeIds.includes(s.sedeId) && enSede(s));
-
-  const subs = [
-    { id: "preventivos", label: "Preventivos", icon: <ClipboardList size={14} />, n: misOrdenes.filter((o) => o.estado !== "completada").length },
-    { id: "correctivos", label: "Correctivos", icon: <AlertTriangle size={14} />, n: misSolicitudes.filter((s) => s.estado !== "completada").length },
-    { id: "servicios", label: "Servicios", icon: <Wrench size={14} />, n: misServicios.filter((s) => s.estado !== "completada").length },
-  ];
-
-  return (
-    <div>
-      <div className="flex gap-1 mb-3 overflow-x-auto pb-1">
-        {subs.map((t) => (
-          <button key={t.id} onClick={() => setSub(t.id)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0"
-            style={{
-              background: sub === t.id ? `${COLORS.orange}15` : "white",
-              color: sub === t.id ? COLORS.orange : COLORS.slate,
-              border: `1px solid ${sub === t.id ? COLORS.orange : COLORS.line}`,
-            }}>
-            {t.icon} {t.label}
-            {t.n > 0 && <Chip color={sub === t.id ? COLORS.orange : COLORS.slate}>{t.n}</Chip>}
-          </button>
-        ))}
-      </div>
-
-      <div className="mb-3">
-        <FiltroSedeBusqueda sedes={misSedes} fSede={fSede} setFSede={setFSede} q={q} setQ={setQ} todas="Todas mis sedes" />
-      </div>
-
-      {sub === "preventivos" && <TecnicoPreventivos data={data} acciones={acciones} ordenes={misOrdenes} />}
-      {sub === "correctivos" && <TecnicoCorrectivos data={data} acciones={acciones} solicitudes={misSolicitudes} />}
-      {sub === "servicios" && <TecnicoServicios data={data} servicios={misServicios} acciones={acciones} />}
-    </div>
-  );
-}
-
 /* Alta directa de un correctivo por el supervisor (Actividades → Correctivos
    y Programación): mismo formulario y mismo guardado en los dos lugares. */
 function useReportarNovedad(data, persistYa, user) {
@@ -8240,38 +8014,6 @@ function useReportarNovedad(data, persistYa, user) {
     setTimeout(() => setMsg(""), ok ? 4000 : 8000);
   };
   return { nuevo, setNuevo, msg, crearCorrectivo };
-}
-
-function AdminCorrectivos({ data, persist, persistYa, user }) {
-  const acciones = useAcciones(data, persist, user);
-  const { nuevo, setNuevo, msg, crearCorrectivo } = useReportarNovedad(data, persistYa, user);
-
-  /* Mismas etapas que preventivos y servicios, para que las tres pestañas se
-     lean igual: sin programar → programadas → en ejecución → resueltas. */
-
-  return (
-    <div className="mt-4 space-y-5">
-      <button onClick={() => setNuevo(true)}
-        className="w-full flex items-center justify-center gap-1.5 text-xs font-semibold py-2.5 rounded-md border"
-        style={{ borderColor: COLORS.orange, color: COLORS.orange, background: "white" }}>
-        <Plus size={14} /> Reportar novedad
-      </button>
-
-      {msg && (
-        <div className="text-sm rounded-md p-3 flex items-center gap-2" style={{ background: `${COLORS.verde}15`, color: COLORS.verde }}>
-          <CheckCircle2 size={16} /> {msg}
-        </div>
-      )}
-
-      {nuevo && (
-        <ModalReportarNovedad data={data} sedes={data.sedes} user={user} elegirSolicitante
-          onSubmit={crearCorrectivo} onClose={() => setNuevo(false)} />
-      )}
-
-      <TablaActividades data={data} tipo="correctivo" acciones={acciones}
-        filas={data.solicitudes.map((x) => ({ ...x, key: x.id, titulo: x.descripcion }))} />
-    </div>
-  );
 }
 
 /* ============================================================================
@@ -8755,292 +8497,7 @@ function rechazoEnOrigen(d, servicios, autor) {
 }
 
 const ORDEN_ESTADO_SRV = ["por_definir", "por_aprobar", "aprobada", "programada", "en_proceso", "completada", "rechazada"];
-function AdminServicios({ data, persist, user }) {
-  const acciones = useAcciones(data, persist, user);
-  const [modal, setModal] = useState(null);       // {srv, enviar} para completar/editar
-  const [cerrar, setCerrar] = useState(null);     // aprobado: proveedor y fecha
-  const [gestionar, setGestionar] = useState(null);
-  const [sel, setSel] = useState([]);
-  const [progPdf, setProgPdf] = useState("");
-  const [rechazo, setRechazo] = useState(null);   // texto del motivo mientras se rechaza
-  // Filtros y orden desde los encabezados
-  const [fTexto, setFTexto] = useState("");
-  const [fSede, setFSede] = useState("todas");
-  const [fTipo, setFTipo] = useState("todos");
-  const [fEstado, setFEstado] = useState("todos");
-  const [fDesde, setFDesde] = useState("");
-  const [fHasta, setFHasta] = useState("");
-  const [orden, setOrden] = useState({ col: "estado", asc: true });
-
-  const set = (ids, fn) => persist((d) => ({ ...d, servicios: (d.servicios || []).map((x) => (ids.includes(x.id) ? fn(x) : x)) }));
-  const completo = (s) => !!(s.trabajo || "").trim() && Number(s.presupuesto) > 0;
-  const valor = (s) => (s.presupuestoAprobado != null && !["por_definir", "por_aprobar", "rechazada"].includes(s.estado)
-    ? Number(s.presupuestoAprobado) : Number(s.presupuesto) || 0);
-
-  const todos = data.servicios || [];
-  const tiposUsados = [...new Set(todos.map((s) => s.tipoProveedor).filter(Boolean))].sort();
-  const t = fTexto.trim().toLowerCase();
-  const visibles = todos
-    .filter((s) => fSede === "todas" || s.sedeId === fSede)
-    .filter((s) => fTipo === "todos" || (s.tipoProveedor || "") === fTipo)
-    .filter((s) => fEstado === "todos" || (fEstado === "activos" ? !["completada", "rechazada"].includes(s.estado) : s.estado === fEstado))
-    .filter((s) => !t || [s.codigo, s.origenCodigo, tituloServicio(s), s.detalle, s.proveedor, ubicacionTexto(data.sedes, s)]
-      .some((v) => String(v || "").toLowerCase().includes(t)))
-    .filter((s) => enRango(s.fecha, fDesde, fHasta))
-    .sort((a, b) => {
-      const k = {
-        codigo: (x) => x.codigo || "",
-        sede: (x) => sedeNombre(data.sedes, x.sedeId),
-        trabajo: (x) => tituloServicio(x).toLowerCase(),
-        tipo: (x) => x.tipoProveedor || "",
-        proveedor: (x) => x.proveedor || "",
-        valor: (x) => valor(x),
-        fecha: (x) => x.fecha || "",
-        estado: (x) => `${ORDEN_ESTADO_SRV.indexOf(x.estado)}`.padStart(2, "0") + (x.codigo || ""),
-      }[orden.col];
-      const va = k(a); const vb = k(b);
-      const r = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), "es");
-      return orden.asc ? r : -r;
-    });
-  const seleccionados = todos.filter((s) => sel.includes(s.id));
-  const totalSel = seleccionados.reduce((a, s) => a + valor(s), 0);
-  const totalVis = visibles.reduce((a, s) => a + valor(s), 0);
-  const alternar = (id) => setSel((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]));
-  const todosMarcados = visibles.length > 0 && visibles.every((s) => sel.includes(s.id));
-
-  const ahora = () => `${fmtDate(new Date())} · ${fmtHora(new Date())}`;
-  const registrar = (x, texto, de, a) => ({
-    observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, texto)]),
-    log: [...(x.log || []), { id: uid("log"), titulo: "Estado", detalle: `${ESTADOS[de]?.label || de} → ${ESTADOS[a]?.label || a}`, usuarioId: user?.id || "", sello: ahora() }],
-  });
-  // Acciones en lote: cada una aplica solo a los seleccionados que pueden recibirla
-  const paraAprobar = seleccionados.filter((s) => (s.estado === "por_aprobar" || s.estado === "por_definir") && completo(s));
-  const paraRechazar = seleccionados.filter((s) => ["por_definir", "por_aprobar"].includes(s.estado));
-  const aprobar = () => {
-    const ids = paraAprobar.map((s) => s.id);
-    set(ids, (x) => ({ ...x, estado: "aprobada", presupuestoAprobado: Number(x.presupuesto) || 0, decididoEn: ahora(),
-      ...registrar(x, `Aprobado por ${money(x.presupuesto || 0)}`, x.estado, "aprobada") }));
-    setSel([]);
-  };
-  const rechazar = () => {
-    const ids = paraRechazar.map((s) => s.id);
-    const motivo = (rechazo || "").trim();
-    persist((d) => {
-      const servicios = (d.servicios || []).map((x) => (ids.includes(x.id) ? {
-        ...x, estado: "rechazada", motivoRechazo: motivo, decididoEn: ahora(),
-        ...registrar(x, `Rechazado: ${motivo}`, x.estado, "rechazada"),
-      } : x));
-      return rechazoEnOrigen({ ...d, servicios }, servicios.filter((x) => ids.includes(x.id)), user?.nombre);
-    });
-    setSel([]); setRechazo(null);
-  };
-  const proforma = async () => {
-    if (!seleccionados.length) return;
-    setProgPdf("Preparando…");
-    try {
-      const blob = await generarPDF(construirProformaHTML(seleccionados, data), { onProgreso: setProgPdf });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = `proforma-servicios-${fmtDate(new Date())}.pdf`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error("[proforma]", e);
-    } finally { setProgPdf(""); }
-  };
-
-  const th = "px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
-  const filtroCls = "w-full border rounded px-1.5 py-1 text-[11px] font-normal normal-case tracking-normal bg-white";
-  const encabezado = (col, label, extra = "") => (
-    <th className={`${th} ${extra}`} style={cSlate}>
-      <button type="button" onClick={() => setOrden((o) => ({ col, asc: o.col === col ? !o.asc : true }))}
-        className="inline-flex items-center gap-0.5 uppercase" style={orden.col === col ? cChar : cSlate}>
-        {label}{orden.col === col ? (orden.asc ? " ▲" : " ▼") : ""}
-      </button>
-    </th>
-  );
-  const accion = (texto, color, onClick) => (
-    <button type="button" onClick={onClick} className="text-[11px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>
-  );
-  const btnLote = "text-[11px] font-semibold px-2.5 py-1.5 rounded-md text-white disabled:opacity-40";
-
-  return (
-    <div className="mt-4 space-y-2">
-      <p className="text-xs" style={cSlate}>
-        Los servicios nacen de un correctivo ("Requiere servicio" en la bitácora). Complétalos, selecciona varios para la
-        proforma, apruébalos o recházalos y luego asigna proveedor y fecha. Filtra y ordena desde los encabezados.
-      </p>
-
-      {/* Barra de acciones sobre lo seleccionado */}
-      <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
-        <span className="text-xs mr-auto" style={cChar}>
-          {seleccionados.length ? <>{seleccionados.length} seleccionado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Selecciona servicios para actuar sobre varios a la vez."}
-        </span>
-        <button disabled={!seleccionados.length || !!progPdf} onClick={proforma} className={btnLote} style={{ background: COLORS.charcoal }}>
-          {progPdf || "Proforma PDF"}
-        </button>
-        <button disabled={!paraAprobar.length} onClick={aprobar} className={btnLote} style={{ background: COLORS.verde }}>
-          Aprobar{paraAprobar.length ? ` (${paraAprobar.length})` : ""}
-        </button>
-        <button disabled={!paraRechazar.length} onClick={() => setRechazo("")} className={btnLote} style={{ background: COLORS.rojo }}>
-          Rechazar{paraRechazar.length ? ` (${paraRechazar.length})` : ""}
-        </button>
-      </div>
-      {rechazo !== null && (
-        <div className="flex gap-1.5 items-center rounded-md p-2" style={{ background: `${COLORS.rojo}0D` }}>
-          <input autoFocus value={rechazo} onChange={(e) => setRechazo(e.target.value)} placeholder="Motivo del rechazo"
-            className="flex-1 min-w-0 border rounded-md px-2 py-1.5 text-xs bg-white" style={inputStyle} />
-          <button onClick={() => setRechazo(null)} className="text-[11px] font-semibold px-2" style={cSlate}>Cancelar</button>
-          <button disabled={!rechazo.trim()} onClick={rechazar} className={btnLote} style={{ background: COLORS.rojo }}>Confirmar rechazo</button>
-        </div>
-      )}
-
-      <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-        <table className="w-full text-xs text-left" style={{ minWidth: 980 }}>
-          <thead>
-            <tr style={{ background: COLORS.cream }}>
-              <th className={th}>
-                <input type="checkbox" checked={todosMarcados} title="Seleccionar todo lo filtrado"
-                  onChange={() => setSel(todosMarcados ? sel.filter((id) => !visibles.some((s) => s.id === id)) : [...new Set([...sel, ...visibles.map((s) => s.id)])])} />
-              </th>
-              {encabezado("codigo", "Código")}
-              {encabezado("sede", "Sede")}
-              {encabezado("trabajo", "Trabajo")}
-              {encabezado("tipo", "Tipo de proveedor")}
-              {encabezado("proveedor", "Proveedor")}
-              {encabezado("valor", "Valor", "text-right")}
-              {encabezado("fecha", "Fecha")}
-              {encabezado("estado", "Estado")}
-              <th className={th} />
-            </tr>
-            <tr style={{ background: COLORS.cream }}>
-              <th className="px-2 pb-1.5" />
-              <th className="px-2 pb-1.5" colSpan={1}>
-                <input value={fTexto} onChange={(e) => setFTexto(e.target.value)} placeholder="Buscar…" className={filtroCls} style={inputStyle} />
-              </th>
-              <th className="px-2 pb-1.5">
-                <select value={fSede} onChange={(e) => setFSede(e.target.value)} className={filtroCls} style={inputStyle}>
-                  <option value="todas">Todas</option>
-                  {data.sedes.map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-                </select>
-              </th>
-              <th className="px-2 pb-1.5" />
-              <th className="px-2 pb-1.5">
-                <select value={fTipo} onChange={(e) => setFTipo(e.target.value)} className={filtroCls} style={inputStyle}>
-                  <option value="todos">Todos</option>
-                  {tiposUsados.map((x) => <option key={x} value={x}>{x}</option>)}
-                </select>
-              </th>
-              <th className="px-2 pb-1.5" />
-              <th className="px-2 pb-1.5" />
-              <th className="px-2 pb-1.5">
-                <FiltroRango desde={fDesde} hasta={fHasta} onDesde={setFDesde} onHasta={setFHasta} className={filtroCls} />
-              </th>
-              <th className="px-2 pb-1.5">
-                <select value={fEstado} onChange={(e) => setFEstado(e.target.value)} className={filtroCls} style={inputStyle}>
-                  <option value="todos">Todos</option>
-                  <option value="activos">Abiertos</option>
-                  {ORDEN_ESTADO_SRV.map((e) => <option key={e} value={e}>{ESTADOS[e]?.label || e}</option>)}
-                </select>
-              </th>
-              <th className="px-2 pb-1.5" />
-            </tr>
-          </thead>
-          <tbody>
-            {visibles.length === 0 && (
-              <tr><td colSpan={10} className="px-2 py-4 text-center" style={cSlate}>Ningún servicio coincide con los filtros.</td></tr>
-            )}
-            {visibles.map((s) => {
-              const ok = completo(s);
-              return (
-                <tr key={s.id} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(s.id) ? `${COLORS.orange}0D` : "white" }}>
-                  <td className="px-2 py-1.5"><input type="checkbox" checked={sel.includes(s.id)} onChange={() => alternar(s.id)} /></td>
-                  <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>
-                    {s.codigo}
-                    {s.origenCodigo && <span className="block text-[9px] font-semibold" style={cSlate}>de {s.origenCodigo}</span>}
-                  </td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={cChar}>{sedeNombre(data.sedes, s.sedeId)}</td>
-                  <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 260 }}>
-                    {s.trabajo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
-                    {s.detalle && <span className="text-[10px] line-clamp-2" style={cSlate}>{s.detalle}</span>}
-                    {s.motivoRechazo && s.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {s.motivoRechazo}</span>}
-                  </td>
-                  <td className="px-2 py-1.5" style={cSlate}>{s.tipoProveedor || "—"}</td>
-                  <td className="px-2 py-1.5" style={cSlate}>{s.proveedor || "—"}</td>
-                  <td className="px-2 py-1.5 text-right whitespace-nowrap">
-                    <b style={cOrange}>{valor(s) > 0 ? money(valor(s)) : "—"}</b>
-                    {s.presupuestoAprobado != null && Number(s.presupuestoAprobado) !== Number(s.presupuesto) && !["por_definir", "por_aprobar"].includes(s.estado) && (
-                      <span className="block text-[9px]" style={cSlate}>est. {money(s.presupuesto || 0)}</span>
-                    )}
-                  </td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{s.fecha || "—"}</td>
-                  <td className="px-2 py-1.5"><EstadoChip estado={s.estado} /></td>
-                  <td className="px-2 py-1.5">
-                    <div className="flex items-center gap-2 justify-end">
-                      {s.estado === "por_definir" && accion(ok ? "Modificar" : "Completar", COLORS.orange, () => setModal({ srv: s, enviar: true }))}
-                      {s.estado === "aprobada" && accion("Programar", COLORS.orange, () => setCerrar(s))}
-                      {["programada", "en_proceso"].includes(s.estado) && accion("Gestionar", COLORS.charcoal, () => setGestionar(s.id))}
-                      <BotonDetalle item={{ ...s, tipo: "servicio", tarea: tituloServicio(s), fechaProgramada: s.fecha }} size={13} />
-                      <button onClick={() => setModal({ srv: s })} title="Editar la ficha del servicio"><Pencil size={12} color={COLORS.slate} /></button>
-                      <DeleteBtn onConfirm={() => {
-                        marcarBorrado("servicios", s.id);
-                        persist((d) => ({ ...d, servicios: (d.servicios || []).filter((x) => x.id !== s.id) }));
-                      }} />
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-          {visibles.length > 0 && (
-            <tfoot>
-              <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={6} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>{visibles.length} servicio(s)</td>
-                <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalVis)}</td>
-                <td colSpan={3} />
-              </tr>
-            </tfoot>
-          )}
-        </table>
-      </div>
-
-      {modal && (
-        <Modal title={`${modal.enviar ? "Completar" : "Editar"} ${modal.srv.codigo}`} onClose={() => setModal(null)} wide>
-          {modal.enviar ? (
-            <FormDefinirServicio srv={modal.srv} onClose={() => setModal(null)} textoBoton="Guardar"
-              onSave={(f) => set([modal.srv.id], (x) => ({ ...x, ...f }))} />
-          ) : (
-            <>
-              <BotonDevolverSolicitud srv={modal.srv} acciones={acciones} />
-              <FormEditarServicio srv={modal.srv} data={data} onClose={() => setModal(null)}
-                onSave={(patch, opciones) => acciones.updateActividad({ ...modal.srv, tipo: "servicio" }, patch, opciones)} />
-            </>
-          )}
-        </Modal>
-      )}
-      {cerrar && (
-        <Modal title={`Programar ${cerrar.codigo}`} onClose={() => setCerrar(null)} wide>
-          <FormCerrarServicio srv={cerrar} onClose={() => setCerrar(null)}
-            onConfirm={(patch) => set([cerrar.id], (x) => ({ ...x, ...patch }))} />
-        </Modal>
-      )}
-      {gestionar && (() => {
-        const srv = todos.find((x) => x.id === gestionar);
-        if (!srv) return null;
-        return (
-          <Modal title={`Gestionar ${srv.codigo}`} onClose={() => setGestionar(null)} wide>
-            <TarjetaActividad item={{ ...srv, tipo: "servicio", tarea: tituloServicio(srv), fechaProgramada: srv.fecha }}
-              data={data} acciones={acciones} rol="admin" abiertoInicial onCompletada={() => setGestionar(null)} />
-          </Modal>
-        );
-      })()}
-    </div>
-  );
-}
-
-/* Tabla de actividades (preventivos o correctivos) para el supervisor, igual
-   que Servicios: filtros en los encabezados, orden al tocar cada columna y la
-   orden se abre en una ventana. "filas" ya viene armado por cada pestaña. */
+// Orden de los estados de preventivos y correctivos (para ordenar y filtrar la tabla de Actividades)
 const ORDEN_ESTADO_ACT = ["pendiente", "programada", "en_proceso", "espera", "completada"];
 /* Filtro de encabezado por rango de fechas: desde / hasta (ambos opcionales) */
 function FiltroRango({ desde, hasta, onDesde, onHasta, className }) {
@@ -9056,260 +8513,227 @@ function FiltroRango({ desde, hasta, onDesde, onHasta, className }) {
 }
 const enRango = (f, desde, hasta) => (!desde || (f && f >= desde)) && (!hasta || (f && f <= hasta));
 
-function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
-  const hoy = fmtDate(new Date());
-  const [abrir, setAbrir] = useState(null);       // id de la orden abierta
-  const [fTexto, setFTexto] = useState("");
-  const [fSede, setFSede] = useState("todas");
-  const [fTec, setFTec] = useState("todos");
-  const [fEstado, setFEstado] = useState("abiertos");
-  const [fDesde, setFDesde] = useState("");
-  const [fHasta, setFHasta] = useState("");
-  const [orden, setOrden] = useState({ col: "estado", asc: true });
-  const esCorr = tipo === "correctivo";
-  const atrasada = (r) => ESTADOS_ABIERTOS.includes(r.estado) && r.fechaProgramada && r.fechaProgramada < hoy;
-  const diasAtraso = (r) => Math.round((new Date(`${hoy}T00:00:00`) - new Date(`${r.fechaProgramada}T00:00:00`)) / 86400000);
-  const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
-  // Correctivos: valor de materiales = usado de bodega + pedido abierto (valor ref.)
-  const referencia = useMemo(() => referenciasDe(data), [data]);
-  const mats = new Map(esCorr ? filas.map((r) => [r.key, valorOrden(r, referencia, data.servicios || [])]) : []);
+/* ============================================================================
+   ACTIVIDADES · una sola tabla para preventivos, correctivos y servicios
+   Arriba, tarjetas de selección múltiple (sede, tipo y rango de fechas) con
+   su valor; abajo, la tabla con filtro en cada encabezado. El supervisor ve
+   los valores y, al elegir la tarjeta Servicio, las acciones por lote
+   (proforma, aprobar, rechazar). El técnico ve la misma tabla sin valores.
+   ========================================================================= */
+const TIPOS_ACTIVIDAD = [
+  { id: "preventivo", label: "Preventivo" },
+  { id: "correctivo", label: "Correctivo" },
+  { id: "servicio", label: "Servicio" },
+];
+const ESTADOS_FILTRO = [...new Set([...ORDEN_ESTADO_ACT, ...ORDEN_ESTADO_SRV])];
+const ESTADOS_CERRADOS = ["completada", "rechazada"];
 
-  const t = fTexto.trim().toLowerCase();
-  const visibles = filas
-    .filter((r) => fSede === "todas" || r.sedeId === fSede)
-    .filter((r) => fTec === "todos" || (fTec === "sin" ? !r.tecnicoId : r.tecnicoId === fTec))
-    .filter((r) => fEstado === "todos" ? true
-      : fEstado === "abiertos" ? r.estado !== "completada"
-      : fEstado === "atrasadas" ? atrasada(r)
-      : r.estado === fEstado)
-    .filter((r) => !t || [r.codigo, r.titulo, ubicacionTexto(data.sedes, r)].some((v) => String(v || "").toLowerCase().includes(t)))
-    .filter((r) => enRango(r.fechaProgramada, fDesde, fHasta))
+function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = [] }) {
+  const esAdmin = rol === "admin";
+  const acciones = useAcciones(data, persist, user);
+  const novedad = useReportarNovedad(data, persistYa, user);
+  const hoy = fmtDate(new Date());
+  const mesIni = `${hoy.slice(0, 7)}-01`;
+  const mesFin = fmtDate(new Date(Number(hoy.slice(0, 4)), Number(hoy.slice(5, 7)), 0));
+
+  const sedesAlcance = esAdmin ? data.sedes : data.sedes.filter((s) => misSedeIds.includes(s.id));
+  const idsSede = sedesAlcance.map((s) => s.id);
+  const referencia = useMemo(() => referenciasDe(data), [data]);
+  const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
+
+  // Tarjetas (multiselección: sin ninguna elegida se ve todo) y rango de fechas
+  const [sedesSel, setSedesSel] = useState([]);
+  const [tiposSel, setTiposSel] = useState([]);
+  const [desde, setDesde] = useState(mesIni);
+  const [hasta, setHasta] = useState(mesFin);
+  const [conAbiertas, setConAbiertas] = useState(true);
+  // Filtros de los encabezados
+  const [f, setF] = useState({
+    codigo: "", tipo: "todos", sede: "todas", texto: "", crit: "todas", resp: "",
+    solDesde: "", solHasta: "", progDesde: "", progHasta: "", estado: "todos", valor: "todos",
+  });
+  const setFiltro = (p) => setF((x) => ({ ...x, ...p }));
+  const [orden, setOrden] = useState({ col: "estado", asc: true });
+
+  // Ventanas y acciones
+  const [abrir, setAbrir] = useState(null);         // { id, tipo } de una orden
+  const [activar, setActivar] = useState(null);     // preventivo del plan sin orden
+  const [modal, setModal] = useState(null);         // servicio: completar / editar
+  const [cerrar, setCerrar] = useState(null);       // servicio aprobado: proveedor y fecha
+  const [gestionar, setGestionar] = useState(null);
+  const [sel, setSel] = useState([]);               // servicios marcados
+  const [rechazo, setRechazo] = useState(null);
+  const [progPdf, setProgPdf] = useState("");
+  const [pdf, setPdf] = useState("");
+
+  /* ---- Filas: una por actividad, con los mismos campos para los tres tipos ---- */
+  const nombreDe = (id) => (id ? usuarioNombre(data.usuarios, id) : "");
+  const filas = [];
+  (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || o.tecnicoId === user.id)).forEach((o) => {
+    const v = valorMaterialesOrden(o, referencia);
+    filas.push({
+      key: o.id, id: o.id, tipo: "preventivo", codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
+      titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
+      fSol: o.createdAt || "", fProg: o.fechaProgramada || "", estado: o.estado, motivoEspera: o.motivoEspera,
+      valor: v.total, desglose: v, cierre: o.cierre, raw: o,
+    });
+  });
+  if (esAdmin) {
+    getPendientes(data).filter((p) => p.tipo === "preventivo" && idsSede.includes(p.sedeId)).forEach((p) => {
+      filas.push({
+        key: p.key, id: p.key, tipo: "preventivo", codigo: "", sedeId: p.sedeId, ubicacion: ubicacionTexto(data.sedes, p),
+        titulo: p.tarea || "", criticidad: "", responsable: "", tecnicoId: "", fSol: "", fProg: "", estado: "pendiente", valor: 0, plan: p,
+      });
+    });
+  }
+  (data.solicitudes || []).filter((s) => idsSede.includes(s.sedeId) && (esAdmin || s.tecnicoId === user.id)).forEach((s) => {
+    const v = valorMaterialesOrden(s, referencia);
+    filas.push({
+      key: s.id, id: s.id, tipo: "correctivo", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
+      titulo: s.descripcion || "", criticidad: s.criticidad || "", responsable: nombreDe(s.tecnicoId), tecnicoId: s.tecnicoId || "",
+      fSol: s.fecha || "", fProg: s.fechaProgramada || "", estado: s.estado, motivoEspera: s.motivoEspera,
+      valor: v.total, desglose: v, cierre: s.cierre, servicioCodigo: s.servicioCodigo, origenCodigo: s.origenCodigo, raw: s,
+    });
+  });
+  const valorSrv = (s) => (s.presupuestoAprobado != null && !["por_definir", "por_aprobar", "rechazada"].includes(s.estado)
+    ? Number(s.presupuestoAprobado) : Number(s.presupuesto) || 0);
+  (data.servicios || []).filter((s) => idsSede.includes(s.sedeId)).forEach((s) => {
+    filas.push({
+      key: s.id, id: s.id, tipo: "servicio", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
+      titulo: tituloServicio(s), detalle: s.detalle || "", criticidad: s.criticidad || "", responsable: s.proveedor || "",
+      tipoProveedor: s.tipoProveedor || "", fSol: s.fechaReporte || s.createdAt || "", fProg: s.fecha || "", estado: s.estado,
+      valor: valorServicioPlan(s), valorSrv: valorSrv(s), origenCodigo: s.origenCodigo, raw: s,
+    });
+  });
+
+  /* ---- Rango de fechas y tarjetas ---- */
+  const abierta = (r) => !ESTADOS_CERRADOS.includes(r.estado);
+  const atrasada = (r) => ESTADOS_ABIERTOS.includes(r.estado) && r.fProg && r.fProg < hoy;
+  const diasAtraso = (r) => Math.round((new Date(`${hoy}T00:00:00`) - new Date(`${r.fProg}T00:00:00`)) / 86400000);
+  /* La fecha de referencia es la programada (o la de solicitud si aún no la
+     tiene). Lo abierto de antes o sin fecha se sigue viendo, salvo que se
+     desmarque, para que ninguna orden pendiente se pierda de vista. */
+  const pasaFecha = (r) => {
+    if (!desde && !hasta) return true;
+    const d = r.fProg || r.fSol;
+    if (enRango(d, desde, hasta)) return true;
+    return conAbiertas && abierta(r) && (!d || (desde && d < desde));
+  };
+  const enFecha = filas.filter(pasaFecha);
+  const pasaSedes = (r) => !sedesSel.length || sedesSel.includes(r.sedeId);
+  const pasaTipos = (r) => !tiposSel.length || tiposSel.includes(r.tipo);
+  const resumen = (rows) => ({ n: rows.length, valor: rows.reduce((a, r) => a + r.valor, 0) });
+  const porSede = (id) => resumen(enFecha.filter((r) => r.sedeId === id && pasaTipos(r)));
+  const porTipo = (id) => resumen(enFecha.filter((r) => r.tipo === id && pasaSedes(r)));
+  const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
+
+  /* ---- Tabla: filtros de encabezado y orden ---- */
+  const cod = f.codigo.trim().toLowerCase();
+  const txt = f.texto.trim().toLowerCase();
+  const resp = f.resp.trim().toLowerCase();
+  const incluye = (vals, q) => vals.some((v) => String(v || "").toLowerCase().includes(q));
+  const claves = {
+    codigo: (x) => x.codigo || "~", tipo: (x) => x.tipo, sede: (x) => sedeNombre(data.sedes, x.sedeId),
+    titulo: (x) => x.titulo.toLowerCase(), crit: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0), resp: (x) => x.responsable || "~",
+    fSol: (x) => x.fSol || "9999", fProg: (x) => x.fProg || "9999", valor: (x) => x.valor,
+    estado: (x) => `${atrasada(x) ? 0 : 1}${String(ESTADOS_FILTRO.indexOf(x.estado)).padStart(2, "0")}${x.fProg || "9999"}`,
+  };
+  const visibles = enFecha
+    .filter(pasaSedes).filter(pasaTipos)
+    .filter((r) => (f.tipo === "todos" || r.tipo === f.tipo)
+      && (f.sede === "todas" || r.sedeId === f.sede)
+      && (!cod || incluye([r.codigo, r.origenCodigo, r.servicioCodigo], cod))
+      && (!txt || incluye([r.titulo, r.detalle, r.ubicacion], txt))
+      && (f.crit === "todas" || (f.crit === "sin" ? !r.criticidad : r.criticidad === f.crit))
+      && (!resp || incluye([r.responsable, r.tipoProveedor], resp))
+      && enRango(r.fSol, f.solDesde, f.solHasta)
+      && enRango(r.fProg, f.progDesde, f.progHasta)
+      && (f.estado === "todos" || (f.estado === "abiertos" ? abierta(r) : f.estado === "atrasadas" ? atrasada(r) : r.estado === f.estado))
+      && (f.valor === "todos" || (f.valor === "con" ? r.valor > 0 : r.valor <= 0)))
     .sort((a, b) => {
-      const k = {
-        codigo: (x) => x.codigo || "~",
-        sede: (x) => sedeNombre(data.sedes, x.sedeId),
-        titulo: (x) => (x.titulo || "").toLowerCase(),
-        criticidad: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0),
-        tecnico: (x) => (x.tecnicoId ? usuarioNombre(data.usuarios, x.tecnicoId) : "~"),
-        fecha: (x) => x.fechaProgramada || "9999",
-        materiales: (x) => mats.get(x.key)?.total || 0,
-        estado: (x) => `${atrasada(x) ? 0 : 1}${ORDEN_ESTADO_ACT.indexOf(x.estado)}${x.fechaProgramada || "9999"}`,
-      }[orden.col];
+      const k = claves[orden.col];
       const va = k(a); const vb = k(b);
       const r = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), "es");
       return orden.asc ? r : -r;
     });
+  const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
 
-  const th = "px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
-  const filtroCls = "w-full border rounded px-1.5 py-1 text-[11px] font-normal normal-case tracking-normal bg-white";
-  const encabezado = (col, label) => (
-    <th className={th} style={cSlate}>
-      <button type="button" onClick={() => setOrden((o) => ({ col, asc: o.col === col ? !o.asc : true }))}
-        className="inline-flex items-center gap-0.5 uppercase" style={orden.col === col ? cChar : cSlate}>
-        {label}{orden.col === col ? (orden.asc ? " ▲" : " ▼") : ""}
-      </button>
-    </th>
-  );
-  const vacio = <th className="px-2 pb-1.5" />;
-  const abierta = abrir && (tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir);
-
-  /* PDF de lo filtrado (correctivos): primero la tabla resumen con el valor de
-     cada orden y el total, luego el detalle de cada orden con sus fotos. */
-  const [pdf, setPdf] = useState("");
-  const descargarPDF = async () => {
-    if (!visibles.length || pdf) return;
-    setPdf("Preparando…");
+  /* ---- Servicios: acciones por lote sobre lo marcado ---- */
+  const mostrarLote = esAdmin && tiposSel.includes("servicio");
+  const todosSrv = data.servicios || [];
+  const seleccionados = todosSrv.filter((s) => sel.includes(s.id));
+  const totalSel = seleccionados.reduce((a, s) => a + valorSrv(s), 0);
+  const srvVisibles = visibles.filter((r) => r.tipo === "servicio");
+  const todosMarcados = srvVisibles.length > 0 && srvVisibles.every((r) => sel.includes(r.id));
+  const setSrv = (ids, fn) => persist((d) => ({ ...d, servicios: (d.servicios || []).map((x) => (ids.includes(x.id) ? fn(x) : x)) }));
+  const completo = (s) => !!(s.trabajo || "").trim() && Number(s.presupuesto) > 0;
+  const ahora = () => `${fmtDate(new Date())} · ${fmtHora(new Date())}`;
+  const registrar = (x, texto, de, a) => ({
+    observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, texto)]),
+    log: [...(x.log || []), { id: uid("log"), titulo: "Estado", detalle: `${ESTADOS[de]?.label || de} → ${ESTADOS[a]?.label || a}`, usuarioId: user?.id || "", sello: ahora() }],
+  });
+  const paraAprobar = seleccionados.filter((s) => (s.estado === "por_aprobar" || s.estado === "por_definir") && completo(s));
+  const paraRechazar = seleccionados.filter((s) => ["por_definir", "por_aprobar"].includes(s.estado));
+  const aprobar = () => {
+    setSrv(paraAprobar.map((s) => s.id), (x) => ({ ...x, estado: "aprobada", presupuestoAprobado: Number(x.presupuesto) || 0, decididoEn: ahora(),
+      ...registrar(x, `Aprobado por ${money(x.presupuesto || 0)}`, x.estado, "aprobada") }));
+    setSel([]);
+  };
+  const rechazar = () => {
+    const ids = paraRechazar.map((s) => s.id);
+    const motivo = (rechazo || "").trim();
+    persist((d) => {
+      const servicios = (d.servicios || []).map((x) => (ids.includes(x.id) ? {
+        ...x, estado: "rechazada", motivoRechazo: motivo, decididoEn: ahora(),
+        ...registrar(x, `Rechazado: ${motivo}`, x.estado, "rechazada"),
+      } : x));
+      return rechazoEnOrigen({ ...d, servicios }, servicios.filter((x) => ids.includes(x.id)), user?.nombre);
+    });
+    setSel([]); setRechazo(null);
+  };
+  const descargar = (blob, nombre) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = nombre;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+  const proforma = async () => {
+    if (!seleccionados.length) return;
+    setProgPdf("Preparando…");
     try {
-      const items = visibles.map((r) => ({ ...r, tipo, tarea: r.titulo }));
-      const filtros = [
-        fSede !== "todas" ? sedeNombre(data.sedes, fSede) : "Todas las sedes",
-        fTec !== "todos" ? (fTec === "sin" ? "Sin asignar" : usuarioNombre(data.usuarios, fTec)) : null,
-        { abiertos: "Abiertas", atrasadas: "Atrasadas", todos: "Todos los estados" }[fEstado] || ESTADOS[fEstado]?.label,
-        fDesde || fHasta ? `Programada ${fDesde || "…"} a ${fHasta || "…"}` : null,
-        t ? `Búsqueda: ${fTexto.trim()}` : null,
-      ].filter(Boolean).join(" · ");
-      const html = construirReporteHTML(items, data, {
-        titulo: esCorr ? "Correctivos" : "Preventivos", subtitulo: filtros, emitido: `${fmtDate(new Date())} ${fmtHora(new Date())}`,
-      }, esCorr ? { valorDe: (a) => mats.get(a.key)?.total || 0 } : {});
-      const blob = await generarPDF(html, { onProgreso: setPdf });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = `${esCorr ? "correctivos" : "preventivos"}-${fmtDate(new Date())}.pdf`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error("[pdf]", e);
-    } finally {
-      setPdf("");
-    }
+      descargar(await generarPDF(construirProformaHTML(seleccionados, data), { onProgreso: setProgPdf }), `proforma-servicios-${fmtDate(new Date())}.pdf`);
+    } catch (e) { console.error("[proforma]", e); } finally { setProgPdf(""); }
   };
 
-  return (
-    <div className="space-y-2">
-      <div className="flex justify-end">
-        <button type="button" onClick={descargarPDF} disabled={!visibles.length || !!pdf}
-          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
-          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-          <Download size={13} /> {pdf || `Descargar PDF (${visibles.length})`}
-        </button>
-      </div>
-      <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-        <table className="w-full text-xs text-left" style={{ minWidth: esCorr ? 1010 : 860 }}>
-          <thead>
-            <tr style={{ background: COLORS.cream }}>
-              {encabezado("codigo", "Código")}
-              {encabezado("sede", "Sede")}
-              {encabezado("titulo", esCorr ? "Descripción" : "Tarea")}
-              {esCorr && encabezado("criticidad", "Criticidad")}
-              {encabezado("tecnico", "Técnico")}
-              {encabezado("fecha", "Programada")}
-              {encabezado("estado", "Estado")}
-              {esCorr && encabezado("materiales", "Valor")}
-              <th className={th} />
-            </tr>
-            <tr style={{ background: COLORS.cream }}>
-              <th className="px-2 pb-1.5" colSpan={1}>
-                <input value={fTexto} onChange={(e) => setFTexto(e.target.value)} placeholder="Buscar…" className={filtroCls} style={inputStyle} />
-              </th>
-              <th className="px-2 pb-1.5">
-                <select value={fSede} onChange={(e) => setFSede(e.target.value)} className={filtroCls} style={inputStyle}>
-                  <option value="todas">Todas</option>
-                  {data.sedes.map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-                </select>
-              </th>
-              {vacio}
-              {esCorr && vacio}
-              <th className="px-2 pb-1.5">
-                <select value={fTec} onChange={(e) => setFTec(e.target.value)} className={filtroCls} style={inputStyle}>
-                  <option value="todos">Todos</option>
-                  <option value="sin">Sin asignar</option>
-                  {tecnicos.map((u) => <option key={u.id} value={u.id}>{u.nombre}</option>)}
-                </select>
-              </th>
-              <th className="px-2 pb-1.5">
-                <FiltroRango desde={fDesde} hasta={fHasta} onDesde={setFDesde} onHasta={setFHasta} className={filtroCls} />
-              </th>
-              <th className="px-2 pb-1.5">
-                <select value={fEstado} onChange={(e) => setFEstado(e.target.value)} className={filtroCls} style={inputStyle}>
-                  <option value="abiertos">Abiertas</option>
-                  <option value="atrasadas">Atrasadas</option>
-                  <option value="todos">Todas</option>
-                  {ORDEN_ESTADO_ACT.map((e) => <option key={e} value={e}>{ESTADOS[e]?.label || e}</option>)}
-                </select>
-              </th>
-              {esCorr && vacio}
-              {vacio}
-            </tr>
-          </thead>
-          <tbody>
-            {visibles.length === 0 && (
-              <tr><td colSpan={esCorr ? 9 : 7} className="px-2 py-4 text-center" style={cSlate}>Nada coincide con los filtros.</td></tr>
-            )}
-            {visibles.map((r) => (
-              <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}`, background: atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
-                <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>
-                  {r.codigo || <span style={cSlate}>—</span>}
-                  {r.origenCodigo && <span className="block text-[9px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
-                  {r.servicioCodigo && <span className="block text-[9px] font-semibold" style={{ color: "#7B5EA7" }}>{r.servicioCodigo}</span>}
-                </td>
-                <td className="px-2 py-1.5" style={cChar}>
-                  {sedeNombre(data.sedes, r.sedeId)}
-                  <span className="block text-[10px]" style={cSlate}>{ubicacionTexto(data.sedes, r).split(" · ").slice(0, -1).join(" · ")}</span>
-                </td>
-                <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 300 }}>
-                  <span className="line-clamp-2">{r.titulo}</span>
-                  {r.cierre === "paliativo" && <span className="text-[9px] font-semibold" style={{ color: COLORS.ambar }}>Paliativa</span>}
-                </td>
-                {esCorr && (
-                  <td className="px-2 py-1.5">
-                    {r.criticidad && CRITICIDAD[r.criticidad] ? <Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip> : <span style={cSlate}>—</span>}
-                  </td>
-                )}
-                <td className="px-2 py-1.5 whitespace-nowrap" style={r.tecnicoId ? cChar : cSlate}>{r.tecnicoId ? usuarioNombre(data.usuarios, r.tecnicoId) : "Sin asignar"}</td>
-                <td className="px-2 py-1.5 whitespace-nowrap" style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
-                  {r.fechaProgramada || "—"}
-                  {atrasada(r) && <span className="block text-[9px]">{diasAtraso(r)} día(s) de atraso</span>}
-                </td>
-                <td className="px-2 py-1.5"><EstadoChip estado={r.estado} motivo={r.motivoEspera} /></td>
-                {esCorr && (() => {
-                  const m = mats.get(r.key);
-                  return (
-                    <td className="px-2 py-1.5 text-right whitespace-nowrap">
-                      {m.total > 0 ? <span className="font-bold" style={cOrange}>{money(m.total)}</span> : <span style={cSlate}>—</span>}
-                      {m.usado > 0 && m.pedido > 0 ? (
-                        <span className="block text-[9px]" style={cSlate}>usado {money(m.usado)} · por usar {money(m.pedido)}</span>
-                      ) : m.pedido > 0 && <span className="block text-[9px]" style={cSlate}>material por usar</span>}
-                      {m.servicio > 0 && (
-                        <span className="block text-[9px] font-semibold" style={{ color: "#7B5EA7" }} title="El servicio se lleva aparte: no se suma al valor de la orden">
-                          aparte: {m.servicios.join(", ") || "servicio"} {money(m.servicio)}
-                        </span>
-                      )}
-                    </td>
-                  );
-                })()}
-                <td className="px-2 py-1.5 whitespace-nowrap text-right">
-                  {r.plan ? (
-                    <button type="button" onClick={() => onActivar(r.plan)} className="text-[11px] font-semibold" style={cOrange}>Activar</button>
-                  ) : (
-                    <button type="button" onClick={() => setAbrir(r.id)} className="text-[11px] font-semibold" style={cChar}>Abrir</button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-          {visibles.length > 0 && (
-            <tfoot>
-              <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={7} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
-                  {visibles.length} {tipo === "preventivo" ? "preventivo(s)" : "correctivo(s)"}
-                  {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
-                </td>
-                {esCorr && (
-                  <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>
-                    {money(visibles.reduce((s, r) => s + (mats.get(r.key)?.total || 0), 0))}
-                  </td>
-                )}
-                {esCorr && <td />}
-              </tr>
-            </tfoot>
-          )}
-        </table>
-      </div>
+  /* ---- PDF de lo filtrado: primero la tabla con valores y total; luego cada orden con sus fotos ---- */
+  const descargarPDF = async () => {
+    const reales = visibles.filter((r) => r.raw);
+    if (!reales.length || pdf) return;
+    setPdf("Preparando…");
+    try {
+      const items = reales.map((r) => ({
+        ...r.raw, tipo: r.tipo, tarea: r.titulo, ...(r.tipo === "servicio" ? { fechaProgramada: r.fProg } : {}),
+      }));
+      const valores = new Map(reales.map((r) => [r.id, r.valor]));
+      const filtros = [
+        sedesSel.length ? sedesSel.map((id) => sedeNombre(data.sedes, id)).join(", ") : "Todas las sedes",
+        tiposSel.length ? tiposSel.map((id) => TIPOS_ACTIVIDAD.find((t) => t.id === id)?.label).join(", ") : "Todos los tipos",
+        desde || hasta ? `${desde ? fmtDMY(desde) : "…"} a ${hasta ? fmtDMY(hasta) : "…"}` : null,
+      ].filter(Boolean).join(" · ");
+      const html = construirReporteHTML(items, data, {
+        titulo: "Actividades", subtitulo: filtros, emitido: `${fmtDate(new Date())} ${fmtHora(new Date())}`,
+      }, { valorDe: (a) => valores.get(a.id) || 0 });
+      descargar(await generarPDF(html, { onProgreso: setPdf }), `actividades-${fmtDate(new Date())}.pdf`);
+    } catch (e) { console.error("[pdf]", e); } finally { setPdf(""); }
+  };
 
-      {abierta && (
-        <Modal title={`${abierta.codigo}`} onClose={() => setAbrir(null)} wide>
-          <TarjetaActividad item={{ ...abierta, tipo, ...(esCorr ? { tarea: abierta.descripcion } : {}) }}
-            data={data} acciones={acciones} rol="admin" permitirReasignar abiertoInicial onCompletada={() => setAbrir(null)} />
-        </Modal>
-      )}
-    </div>
-  );
-}
-
-function AdminPreventivos({ data, persist, user }) {
-  const acciones = useAcciones(data, persist, user);
-  const [activar, setActivar] = useState(null);
-  const hoy = fmtDate(new Date());
-
-  // Aún sin orden generada
-  const sinProgramar = ordenarPorUrgencia(
-    getPendientes(data).filter((p) => p.tipo === "preventivo")
-  );
-
-  // Órdenes vivas, separando las que quedaron con fecha vencida
-  const abiertas = data.ordenes
-    .filter((o) => ESTADOS_ABIERTOS.includes(o.estado))
-    .sort((a, b) => (a.fechaProgramada || "").localeCompare(b.fechaProgramada || ""));
-
-  const atrasadas = abiertas.filter((o) => o.fechaProgramada && o.fechaProgramada < hoy);
-  const alDia = abiertas.filter((o) => !o.fechaProgramada || o.fechaProgramada >= hoy);
-
-
-  const confirmar = ({ tecnicoId, fecha, duracionValor, duracionUnidad }) => {
+  /* ---- Activar un preventivo del plan (crea su orden) ---- */
+  const confirmarActivar = ({ tecnicoId, fecha, duracionValor, duracionUnidad }) => {
     const item = activar;
-    persist((data) => { const n = siguienteNumero(data, "OT"); return {
-      ...data,
-      ordenes: [...data.ordenes, {
+    persist((d) => { const n = siguienteNumero(d, "OT"); return {
+      ...d,
+      ordenes: [...d.ordenes, {
         id: uid("ot"), codigo: codigoDe("OT", n),
         planId: item.planId, tarea: item.tarea, checklist: checklistDesdePasos(item.procedimientoPasos),
         categoria: item.categoria, frecuencia: item.frecuencia,
@@ -9317,7 +8741,7 @@ function AdminPreventivos({ data, persist, user }) {
         sedeId: item.sedeId, faseId: item.faseId, activoId: item.activoId,
         tecnicoId, fechaProgramada: fecha, fechaCompletada: "",
         estado: "programada", foto: "",
-        observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`),
+        observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(d.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`),
         materiales: [], materialesEstado: "", consumos: [], reprogramaciones: [],
         createdAt: fmtDate(new Date()),
       }],
@@ -9326,75 +8750,331 @@ function AdminPreventivos({ data, persist, user }) {
     setActivar(null);
   };
 
+  /* ---- Piezas de la tabla ---- */
+  const th = "px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
+  const filtroCls = "w-full border rounded px-1.5 py-1 text-[11px] font-normal normal-case tracking-normal bg-white";
+  const encabezado = (col, label, extra = "") => (
+    <ThOrden col={col} label={label} orden={orden} setOrden={setOrden} className={extra} />
+  );
+  const celdaFiltro = (children) => <th className="px-2 pb-1.5">{children}</th>;
+  const accion = (texto, color, onClick) => (
+    <button type="button" onClick={onClick} className="text-[11px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>
+  );
+  const btnLote = "text-[11px] font-semibold px-2.5 py-1.5 rounded-md text-white disabled:opacity-40";
+  const tarjeta = ({ clave, activa, color, titulo, n, valor, onClick }) => (
+    <button key={clave} type="button" onClick={onClick} aria-pressed={activa}
+      className="text-left rounded-md px-3 py-2 min-w-28 border"
+      style={{ background: activa ? `${color}14` : "white", borderColor: activa ? color : COLORS.line, borderLeft: `3px solid ${color}` }}>
+      <p className="text-[10px] font-semibold uppercase tracking-wide truncate" style={{ color: activa ? color : COLORS.slate }}>{titulo}</p>
+      <p className="text-sm font-bold" style={cChar}>{esAdmin ? money(valor) : `${n} ${n === 1 ? "orden" : "órdenes"}`}</p>
+      {esAdmin && <p className="text-[9px]" style={cSlate}>{n} {n === 1 ? "orden" : "órdenes"}</p>}
+    </button>
+  );
+  const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
+  const nCols = (esAdmin ? 11 : 10) + (mostrarLote ? 1 : 0);
+  const srvGestion = gestionar && todosSrv.find((x) => x.id === gestionar);
 
   return (
-    <div className="mt-4">
-      <p className="text-xs mb-3" style={cSlate}>
-        Preventivos del plan: los "Sin programar" se activan desde la tabla. Filtra y ordena desde los encabezados.
-      </p>
+    <div className="mt-4 space-y-3">
+      <div className="flex items-start gap-2 flex-wrap">
+        <p className="text-xs flex-1 min-w-48" style={cSlate}>
+          Preventivos, correctivos y servicios en una sola tabla. Elige tarjetas para acotar por sede, tipo y fechas, y filtra
+          desde cada encabezado.
+        </p>
+        {esAdmin && (
+          <>
+            <button type="button" onClick={descargarPDF} disabled={!visibles.some((r) => r.raw) || !!pdf}
+              className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
+              style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+              <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
+            </button>
+            <button type="button" onClick={() => novedad.setNuevo(true)}
+              className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white"
+              style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
+              <Plus size={13} /> Reportar novedad
+            </button>
+          </>
+        )}
+      </div>
+      {novedad.msg && (
+        <div className="text-sm rounded-md p-3 flex items-center gap-2" style={{ background: `${COLORS.verde}15`, color: COLORS.verde }}>
+          <CheckCircle2 size={16} /> {novedad.msg}
+        </div>
+      )}
 
-
-      <div className="grid grid-cols-3 gap-3 mb-4">
-        <Stat label="Sin Programar" value={sinProgramar.length} icon={<ClipboardList size={14} />} color={COLORS.slate} sub="Sin orden generada" />
-        <Stat label="Atrasadas" value={atrasadas.length} icon={<AlertTriangle size={14} />}
-          color={atrasadas.length ? COLORS.rojo : COLORS.verde} sub="Fecha ya vencida" />
-        <Stat label="Vigentes" value={alDia.length} icon={<CalendarDays size={14} />} color={COLORS.orange} sub="Programadas o en curso" />
+      {/* Tarjetas: sede, tipo y fechas */}
+      <div>
+        <div className="flex gap-2 flex-wrap items-stretch">
+          {sedesAlcance.length > 1 && sedesAlcance.map((s) => {
+            const r = porSede(s.id);
+            return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor,
+              onClick: () => alternar(sedesSel, setSedesSel, s.id) });
+          })}
+          {TIPOS_ACTIVIDAD.map((t) => {
+            const r = porTipo(t.id);
+            return tarjeta({ clave: t.id, activa: tiposSel.includes(t.id), color: tipoMeta(t.id).color, titulo: t.label, n: r.n, valor: r.valor,
+              onClick: () => alternar(tiposSel, setTiposSel, t.id) });
+          })}
+          <div className="rounded-md px-3 py-2 border bg-white flex flex-col gap-1" style={{ borderColor: COLORS.line }}>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Fecha</p>
+              <button type="button" onClick={() => { setDesde(mesIni); setHasta(mesFin); }} className="text-[10px] font-semibold" style={cOrange}>Mes actual</button>
+            </div>
+            <div className="flex items-center gap-1">
+              <input type="date" value={desde} max={hasta || undefined} onChange={(e) => setDesde(e.target.value)}
+                className="border rounded px-1.5 py-0.5 text-[11px] bg-white" style={inputStyle} title="Desde" />
+              <span className="text-[10px]" style={cSlate}>a</span>
+              <input type="date" value={hasta} min={desde || undefined} onChange={(e) => setHasta(e.target.value)}
+                className="border rounded px-1.5 py-0.5 text-[11px] bg-white" style={inputStyle} title="Hasta" />
+            </div>
+            <label className="flex items-center gap-1 text-[10px]" style={cSlate}>
+              <input type="checkbox" checked={conAbiertas} onChange={(e) => setConAbiertas(e.target.checked)} />
+              Incluir abiertas anteriores y sin fecha
+            </label>
+          </div>
+        </div>
       </div>
 
-      <TablaActividades data={data} tipo="preventivo" acciones={acciones} onActivar={setActivar} filas={[
-        ...sinProgramar.map((p) => ({ ...p, key: p.key, codigo: "", titulo: p.tarea, estado: "pendiente", plan: p })),
-        ...data.ordenes.map((o) => ({ ...o, key: o.id, titulo: o.tarea })),
-      ]} />
+      {/* Servicios: proforma, aprobar o rechazar lo marcado */}
+      {mostrarLote && (
+        <>
+          <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
+            <span className="text-xs mr-auto" style={cChar}>
+              {seleccionados.length ? <>{seleccionados.length} servicio(s) marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca servicios en la tabla para la proforma, aprobar o rechazar varios a la vez."}
+            </span>
+            <button disabled={!seleccionados.length || !!progPdf} onClick={proforma} className={btnLote} style={{ background: COLORS.charcoal }}>
+              {progPdf || "Proforma PDF"}
+            </button>
+            <button disabled={!paraAprobar.length} onClick={aprobar} className={btnLote} style={{ background: COLORS.verde }}>
+              Aprobar{paraAprobar.length ? ` (${paraAprobar.length})` : ""}
+            </button>
+            <button disabled={!paraRechazar.length} onClick={() => setRechazo("")} className={btnLote} style={{ background: COLORS.rojo }}>
+              Rechazar{paraRechazar.length ? ` (${paraRechazar.length})` : ""}
+            </button>
+          </div>
+          {rechazo !== null && (
+            <div className="flex gap-1.5 items-center rounded-md p-2" style={{ background: `${COLORS.rojo}0D` }}>
+              <input autoFocus value={rechazo} onChange={(e) => setRechazo(e.target.value)} placeholder="Motivo del rechazo"
+                className="flex-1 min-w-0 border rounded-md px-2 py-1.5 text-xs bg-white" style={inputStyle} />
+              <button onClick={() => setRechazo(null)} className="text-[11px] font-semibold px-2" style={cSlate}>Cancelar</button>
+              <button disabled={!rechazo.trim()} onClick={rechazar} className={btnLote} style={{ background: COLORS.rojo }}>Confirmar rechazo</button>
+            </div>
+          )}
+        </>
+      )}
 
-      {activar && (
-        <Modal title="Activar preventivo" onClose={() => setActivar(null)}>
-          <FormActivar item={activar} data={data} onConfirm={confirmar} onClose={() => setActivar(null)} />
+      <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
+        <table className="w-full text-xs text-left" style={{ minWidth: esAdmin ? 1180 : 1060 }}>
+          <thead>
+            <tr style={{ background: COLORS.cream }}>
+              {mostrarLote && (
+                <th className={th}>
+                  <input type="checkbox" checked={todosMarcados} title="Marcar los servicios filtrados"
+                    onChange={() => setSel(todosMarcados ? sel.filter((id) => !srvVisibles.some((r) => r.id === id)) : [...new Set([...sel, ...srvVisibles.map((r) => r.id)])])} />
+                </th>
+              )}
+              {encabezado("codigo", "Código")}
+              {encabezado("tipo", "Tipo")}
+              {encabezado("sede", "Sede")}
+              {encabezado("titulo", "Descripción / Trabajo")}
+              {encabezado("crit", "Criticidad")}
+              {encabezado("resp", "Responsable")}
+              {encabezado("fSol", "F. solicitud")}
+              {encabezado("fProg", "F. programada")}
+              {encabezado("estado", "Estado")}
+              {esAdmin && encabezado("valor", "Valor", "text-right")}
+              <th className={th} />
+            </tr>
+            <tr style={{ background: COLORS.cream }}>
+              {mostrarLote && <th className="px-2 pb-1.5" />}
+              {celdaFiltro(<input value={f.codigo} onChange={(e) => setFiltro({ codigo: e.target.value })} placeholder="Código…" className={filtroCls} style={{ ...inputStyle, minWidth: 70 }} />)}
+              {celdaFiltro(
+                <select value={f.tipo} onChange={(e) => setFiltro({ tipo: e.target.value })} className={filtroCls} style={inputStyle}>
+                  <option value="todos">Todos</option>
+                  {TIPOS_ACTIVIDAD.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </select>)}
+              {celdaFiltro(
+                <select value={f.sede} onChange={(e) => setFiltro({ sede: e.target.value })} className={filtroCls} style={inputStyle}>
+                  <option value="todas">Todas</option>
+                  {sedesAlcance.map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
+                </select>)}
+              {celdaFiltro(<input value={f.texto} onChange={(e) => setFiltro({ texto: e.target.value })} placeholder="Buscar…" className={filtroCls} style={inputStyle} />)}
+              {celdaFiltro(
+                <select value={f.crit} onChange={(e) => setFiltro({ crit: e.target.value })} className={filtroCls} style={inputStyle}>
+                  <option value="todas">Todas</option>
+                  {CRITICIDAD_IDS.map((c) => <option key={c} value={c}>{CRITICIDAD[c].label}</option>)}
+                  <option value="sin">Sin definir</option>
+                </select>)}
+              {celdaFiltro(<input value={f.resp} onChange={(e) => setFiltro({ resp: e.target.value })} placeholder="Técnico / proveedor…" className={filtroCls} style={inputStyle} list="responsables-act" />)}
+              {celdaFiltro(<FiltroRango desde={f.solDesde} hasta={f.solHasta} onDesde={(v) => setFiltro({ solDesde: v })} onHasta={(v) => setFiltro({ solHasta: v })} className={filtroCls} />)}
+              {celdaFiltro(<FiltroRango desde={f.progDesde} hasta={f.progHasta} onDesde={(v) => setFiltro({ progDesde: v })} onHasta={(v) => setFiltro({ progHasta: v })} className={filtroCls} />)}
+              {celdaFiltro(
+                <select value={f.estado} onChange={(e) => setFiltro({ estado: e.target.value })} className={filtroCls} style={inputStyle}>
+                  <option value="todos">Todos</option>
+                  <option value="abiertos">Abiertas</option>
+                  <option value="atrasadas">Atrasadas</option>
+                  {ESTADOS_FILTRO.map((e) => <option key={e} value={e}>{ESTADOS[e]?.label || e}</option>)}
+                </select>)}
+              {esAdmin && celdaFiltro(
+                <select value={f.valor} onChange={(e) => setFiltro({ valor: e.target.value })} className={filtroCls} style={inputStyle}>
+                  <option value="todos">Todos</option>
+                  <option value="con">Con valor</option>
+                  <option value="sin">Sin valor</option>
+                </select>)}
+              <th className="px-2 pb-1.5" />
+            </tr>
+          </thead>
+          <tbody>
+            {visibles.length === 0 && (
+              <tr><td colSpan={nCols} className="px-2 py-4 text-center" style={cSlate}>Nada coincide con las tarjetas y los filtros.</td></tr>
+            )}
+            {visibles.map((r) => {
+              const esSrv = r.tipo === "servicio";
+              const s = esSrv ? r.raw : null;
+              const ok = s && completo(s);
+              return (
+                <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.id) && esSrv ? `${COLORS.orange}0D` : atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
+                  {mostrarLote && (
+                    <td className="px-2 py-1.5">
+                      {esSrv && <input type="checkbox" checked={sel.includes(r.id)} onChange={() => alternar(sel, setSel, r.id)} />}
+                    </td>
+                  )}
+                  <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>
+                    {r.codigo || <span style={cSlate}>—</span>}
+                    {r.origenCodigo && <span className="block text-[9px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
+                    {r.servicioCodigo && <span className="block text-[9px] font-semibold" style={{ color: "#7B5EA7" }}>{r.servicioCodigo}</span>}
+                  </td>
+                  <td className="px-2 py-1.5"><TipoChip tipo={r.tipo} /></td>
+                  <td className="px-2 py-1.5" style={cChar}>
+                    {sedeNombre(data.sedes, r.sedeId)}
+                    <span className="block text-[10px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
+                  </td>
+                  <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 300 }}>
+                    {r.titulo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
+                    {esSrv && r.detalle && <span className="text-[10px] line-clamp-2" style={cSlate}>{r.detalle}</span>}
+                    {esSrv && s.motivoRechazo && s.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {s.motivoRechazo}</span>}
+                    {r.cierre === "paliativo" && <span className="text-[9px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
+                  </td>
+                  <td className="px-2 py-1.5">
+                    {r.criticidad && CRITICIDAD[r.criticidad] ? <Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip> : <span style={cSlate}>—</span>}
+                  </td>
+                  <td className="px-2 py-1.5 whitespace-nowrap" style={r.responsable ? cChar : cSlate}>
+                    {r.responsable || (esSrv ? "Sin proveedor" : "Sin asignar")}
+                    {esSrv && r.tipoProveedor && <span className="block text-[10px]" style={cSlate}>{r.tipoProveedor}</span>}
+                  </td>
+                  <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{r.fSol || "—"}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap" style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
+                    {r.fProg || "—"}
+                    {atrasada(r) && <span className="block text-[9px]">{diasAtraso(r)} día(s) de atraso</span>}
+                  </td>
+                  <td className="px-2 py-1.5"><EstadoChip estado={r.estado} motivo={r.motivoEspera} /></td>
+                  {esAdmin && (
+                    <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                      {esSrv ? (
+                        <>
+                          <b style={{ ...cOrange, ...(s.estado === "rechazada" ? { textDecoration: "line-through", opacity: 0.6 } : {}) }}>{r.valorSrv > 0 ? money(r.valorSrv) : "—"}</b>
+                          {s.presupuestoAprobado != null && Number(s.presupuestoAprobado) !== Number(s.presupuesto) && !["por_definir", "por_aprobar"].includes(s.estado) && (
+                            <span className="block text-[9px]" style={cSlate}>est. {money(s.presupuesto || 0)}</span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {r.valor > 0 ? <b style={cOrange}>{money(r.valor)}</b> : <span style={cSlate}>—</span>}
+                          {r.desglose?.usado > 0 && r.desglose?.pedido > 0 ? (
+                            <span className="block text-[9px]" style={cSlate}>usado {money(r.desglose.usado)} · por usar {money(r.desglose.pedido)}</span>
+                          ) : r.desglose?.pedido > 0 && <span className="block text-[9px]" style={cSlate}>material por usar</span>}
+                        </>
+                      )}
+                    </td>
+                  )}
+                  <td className="px-2 py-1.5 whitespace-nowrap text-right">
+                    <div className="flex items-center gap-2 justify-end">
+                      {r.plan ? accion("Activar", COLORS.orange, () => setActivar(r.plan))
+                        : esSrv ? (
+                          esAdmin ? (
+                            <>
+                              {s.estado === "por_definir" && accion(ok ? "Modificar" : "Completar", COLORS.orange, () => setModal({ srv: s, enviar: true }))}
+                              {s.estado === "aprobada" && accion("Programar", COLORS.orange, () => setCerrar(s))}
+                              {["programada", "en_proceso"].includes(s.estado) && accion("Gestionar", COLORS.charcoal, () => setGestionar(s.id))}
+                              <BotonDetalle item={{ ...s, tipo: "servicio", tarea: tituloServicio(s), fechaProgramada: s.fecha }} size={13} />
+                              <button onClick={() => setModal({ srv: s })} title="Editar la ficha del servicio"><Pencil size={12} color={COLORS.slate} /></button>
+                              <DeleteBtn onConfirm={() => {
+                                marcarBorrado("servicios", s.id);
+                                persist((d) => ({ ...d, servicios: (d.servicios || []).filter((x) => x.id !== s.id) }));
+                              }} />
+                            </>
+                          ) : (
+                            <>
+                              <BotonDetalle item={{ ...s, tipo: "servicio", tarea: tituloServicio(s), fechaProgramada: s.fecha, ocultarCosto: true }} size={13} />
+                              <BotonDevolverSolicitud srv={s} acciones={acciones} />
+                            </>
+                          )
+                        ) : accion("Abrir", COLORS.charcoal, () => setAbrir({ id: r.id, tipo: r.tipo }))}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          {visibles.length > 0 && (
+            <tfoot>
+              <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
+                <td colSpan={9 + (mostrarLote ? 1 : 0)} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
+                  {visibles.length} actividad(es)
+                  {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
+                </td>
+                {esAdmin && <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalVisible)}</td>}
+                <td />
+              </tr>
+            </tfoot>
+          )}
+        </table>
+        <datalist id="responsables-act">
+          {[...new Set([...tecnicos.map((u) => u.nombre), ...todosSrv.map((s) => s.proveedor).filter(Boolean)])].map((n) => <option key={n} value={n} />)}
+        </datalist>
+      </div>
+
+      {novedad.nuevo && (
+        <ModalReportarNovedad data={data} sedes={data.sedes} user={user} elegirSolicitante
+          onSubmit={novedad.crearCorrectivo} onClose={() => novedad.setNuevo(false)} />
+      )}
+      {ordenAbierta && (
+        <Modal title={ordenAbierta.codigo} onClose={() => setAbrir(null)} wide>
+          <TarjetaActividad item={{ ...ordenAbierta, tipo: abrir.tipo, ...(abrir.tipo === "correctivo" ? { tarea: ordenAbierta.descripcion } : {}) }}
+            data={data} acciones={acciones} rol={esAdmin ? "admin" : "tecnico"} permitirReasignar={esAdmin} abiertoInicial onCompletada={() => setAbrir(null)} />
         </Modal>
       )}
-    </div>
-  );
-}
-
-/* Decisión del cliente sobre un servicio externo: puede aprobarlo por el
-   valor solicitado o por uno distinto, dejarlo en espera o rechazarlo. */
-/* Agrupa los tres tipos de actividad en un solo apartado. */
-function AdminActividades({ data, persist, persistYa, user }) {
-  const [sub, setSub] = useState("preventivos");
-  const hoy = fmtDate(new Date());
-
-  const nPrev = getPendientes(data).filter((p) => p.tipo === "preventivo").length +
-    data.ordenes.filter((o) => ESTADOS_ABIERTOS.includes(o.estado)).length;
-  const nCorr = data.solicitudes.filter((s) => s.estado !== "completada").length;
-  const nServ = (data.servicios || []).filter((s) => s.estado !== "completada").length;
-  const atrasados = data.ordenes.filter((o) => ESTADOS_ABIERTOS.includes(o.estado) && o.fechaProgramada && o.fechaProgramada < hoy).length;
-
-  const subs = [
-    { id: "preventivos", label: "Preventivos", icon: <ClipboardList size={14} />, n: nPrev, alerta: atrasados },
-    { id: "correctivos", label: "Correctivos", icon: <AlertTriangle size={14} />, n: nCorr },
-    { id: "servicios", label: "Servicios", icon: <Wrench size={14} />, n: nServ },
-  ];
-
-  return (
-    <div className="mt-4">
-      <div className="flex gap-1 mb-1 overflow-x-auto pb-1">
-        {subs.map((t) => (
-          <button key={t.id} onClick={() => setSub(t.id)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0"
-            style={{
-              background: sub === t.id ? `${COLORS.orange}15` : "white",
-              color: sub === t.id ? COLORS.orange : COLORS.slate,
-              border: `1px solid ${sub === t.id ? COLORS.orange : COLORS.line}`,
-            }}>
-            {t.icon} {t.label}
-            {t.n > 0 && <Chip color={sub === t.id ? COLORS.orange : COLORS.slate}>{t.n}</Chip>}
-            {t.alerta > 0 && <Chip color={COLORS.rojo}>{t.alerta} atrasadas</Chip>}
-          </button>
-        ))}
-      </div>
-
-      {sub === "preventivos" && <AdminPreventivos data={data} persist={persist} user={user} />}
-      {sub === "correctivos" && <AdminCorrectivos data={data} persist={persist} persistYa={persistYa} user={user} />}
-      {sub === "servicios" && <AdminServicios data={data} persist={persist} user={user} />}
+      {activar && (
+        <Modal title="Activar preventivo" onClose={() => setActivar(null)}>
+          <FormActivar item={activar} data={data} onConfirm={confirmarActivar} onClose={() => setActivar(null)} />
+        </Modal>
+      )}
+      {modal && (
+        <Modal title={`${modal.enviar ? "Completar" : "Editar"} ${modal.srv.codigo}`} onClose={() => setModal(null)} wide>
+          {modal.enviar ? (
+            <FormDefinirServicio srv={modal.srv} onClose={() => setModal(null)} textoBoton="Guardar"
+              onSave={(fd) => setSrv([modal.srv.id], (x) => ({ ...x, ...fd }))} />
+          ) : (
+            <>
+              <BotonDevolverSolicitud srv={modal.srv} acciones={acciones} />
+              <FormEditarServicio srv={modal.srv} data={data} onClose={() => setModal(null)}
+                onSave={(patch, opciones) => acciones.updateActividad({ ...modal.srv, tipo: "servicio" }, patch, opciones)} />
+            </>
+          )}
+        </Modal>
+      )}
+      {cerrar && (
+        <Modal title={`Programar ${cerrar.codigo}`} onClose={() => setCerrar(null)} wide>
+          <FormCerrarServicio srv={cerrar} onClose={() => setCerrar(null)}
+            onConfirm={(patch) => setSrv([cerrar.id], (x) => ({ ...x, ...patch }))} />
+        </Modal>
+      )}
+      {srvGestion && (
+        <Modal title={`Gestionar ${srvGestion.codigo}`} onClose={() => setGestionar(null)} wide>
+          <TarjetaActividad item={{ ...srvGestion, tipo: "servicio", tarea: tituloServicio(srvGestion), fechaProgramada: srvGestion.fecha }}
+            data={data} acciones={acciones} rol="admin" abiertoInicial onCompletada={() => setGestionar(null)} />
+        </Modal>
+      )}
     </div>
   );
 }
@@ -13503,7 +13183,7 @@ function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
       {tab === "presupuesto" && <VistaPresupuesto data={data} mes={mes} onMesChange={setMes} />}
       {tab === "sedes" && <AdminSedes data={data} persist={persist} />}
       {tab === "programacion" && <AdminProgramacion data={data} persist={persist} persistYa={persistYa} user={user} foco={focoProg} />}
-      {tab === "actividades" && <AdminActividades data={data} persist={persist} persistYa={persistYa} user={user} />}
+      {tab === "actividades" && <VistaActividades data={data} persist={persist} persistYa={persistYa} user={user} rol="admin" />}
       {tab === "planual" && <VistaPlanAnual data={data} sedes={data.sedes} />}
       {tab === "monitoreo" && <VistaMonitoreo data={data} />}
       {tab === "bodega" && <VistaBodega key={focoProg?.ts || 0} data={data} persist={persist} sedes={data.sedes} editable user={user} foco={focoProg} />}
