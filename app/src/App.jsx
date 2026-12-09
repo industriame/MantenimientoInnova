@@ -8803,17 +8803,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       )}
 
       {/* Tarjetas: sede, tipo y fechas */}
-      <div className="space-y-2">
-        {sedesAlcance.length > 1 && (
-          <div className="flex gap-2 flex-wrap items-stretch">
-            {sedesAlcance.map((s) => {
-              const r = porSede(s.id);
-              return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor,
-                onClick: () => alternar(sedesSel, setSedesSel, s.id) });
-            })}
-          </div>
-        )}
+      <div>
         <div className="flex gap-2 flex-wrap items-stretch">
+          {sedesAlcance.length > 1 && sedesAlcance.map((s) => {
+            const r = porSede(s.id);
+            return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor,
+              onClick: () => alternar(sedesSel, setSedesSel, s.id) });
+          })}
           {TIPOS_ACTIVIDAD.map((t) => {
             const r = porTipo(t.id);
             return tarjeta({ clave: t.id, activa: tiposSel.includes(t.id), color: tipoMeta(t.id).color, titulo: t.label, n: r.n, valor: r.valor,
