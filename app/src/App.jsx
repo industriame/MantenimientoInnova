@@ -1153,8 +1153,11 @@ function getPendientes(data) {
   });
 
   (data.solicitudes || []).forEach((s) => {
-    if (s.estado !== "pendiente") return;
+    // Sin programar: pendientes, o ya iniciadas pero todavía sin fecha de visita
+    const iniciadaSinFecha = ["en_proceso", "espera"].includes(s.estado) && !s.fechaProgramada;
+    if (s.estado !== "pendiente" && !iniciadaSinFecha) return;
     items.push({
+      iniciada: iniciadaSinFecha, estadoOrden: s.estado,
       key: `sol|${s.id}`,
       tipo: "correctivo",
       solicitudId: s.id, codigo: s.codigo,
@@ -3434,6 +3437,22 @@ function leerRegistro(obs) {
   return entradas;
 }
 
+/* Días con asistencia en sitio: fechas distintas en que el técnico registró
+   trabajo en la orden (inicio, avance, planificar, espera, servicio, cierre…).
+   Si la línea dice "realizada el dd/mm/aaaa", cuenta ese día. Solo informa. */
+const ETIQUETAS_ASISTENCIA = ["inicio", "avance", "continua", "paliativa", "material", "larga", "servicio", "espera", "finalizada", "consumo"];
+function diasAsistencia(obs) {
+  const dias = new Set();
+  leerRegistro(obs).forEach((e) => {
+    const et = etiquetaDe(e.etiqueta);
+    if (e.anterior || !et || !ETIQUETAS_ASISTENCIA.some((k) => ETIQUETAS_REGISTRO[k] === et)) return;
+    const real = e.texto.match(/realizada el (\d{2}\/\d{2}\/\d{4})/);
+    dias.add(real ? real[1] : e.fecha.slice(0, 10));
+  });
+  const iso = (d) => d.split("/").reverse().join("-");
+  return [...dias].sort((a, b) => iso(a).localeCompare(iso(b)));
+}
+
 /* Vuelve a armar el texto del registro a partir de sus entradas. */
 function textoRegistro(entradas) {
   return entradas.map((e) => (e.anterior ? e.texto
@@ -5154,6 +5173,7 @@ function TarjetaPendiente({ item, sedes, usuarios, onActivar, ocultarCosto }) {
         {esPrev && item.categoria && <Chip color={COLORS.orange}>{item.categoria}</Chip>}
         {esServ && !ocultarCosto && costoServicio(item) > 0 && <Chip color={COLORS.orange}>{money(costoServicio(item))}</Chip>}
         {esServ && item.estadoServicio && <EstadoChip estado={item.estadoServicio} />}
+        {item.iniciada && <EstadoChip estado={item.estadoOrden} />}
       </div>
 
       <p className="text-[10px] mt-1" style={cSlate}>
@@ -5380,8 +5400,10 @@ const ESTADOS_NECESIDAD = {
 function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada }) {
   const esPrev = item.tipo === "preventivo";
   const esCorr = item.tipo === "correctivo";
-  // Programada: primero hay que iniciarla; después se registra lo que pasa
-  const porIniciar = item.estado === "programada";
+  /* Primero hay que iniciarla; después se registra lo que pasa. Un correctivo
+     se puede iniciar aun sin programar: la atención empieza con la revisión y
+     la planificación (fecha y materiales); activarlo después agenda la visita. */
+  const porIniciar = item.estado === "programada" || (esCorr && item.estado === "pendiente");
   const enCurso = ["en_proceso", "espera"].includes(item.estado);
   const tipos = [
     ...(enCurso ? ["avance", "continua", "material", ...(esCorr ? ["servicio"] : []), "espera", "finalizada"] : []),
@@ -5438,7 +5460,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     return (
       <div className="rounded-md p-2.5 space-y-2" style={{ background: `${COLORS.orange}0D`, border: `1px solid ${COLORS.orange}33` }}>
         <p className="text-[11px]" style={cSlate}>
-          Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás registrar avances, material, esperas o finalizarla.
+          Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás planificar materiales, registrar avances, esperas o finalizarla.
         </p>
         <MomentoReal valor={momIni} onChange={setMomIni} desde={reporte} />
         <button type="button" onClick={iniciar} disabled={enviando || !momIniOk}
@@ -6425,6 +6447,14 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
               <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
             </Field>
           )}
+          {(() => {
+            const dias = diasAsistencia(item.observaciones);
+            return dias.length > 0 && (
+              <p className="text-[11px]" style={cSlate}>
+                <b style={cChar}>Asistencia en sitio: {dias.length} día{dias.length > 1 ? "s" : ""}</b> · {dias.map((d) => d.slice(0, 5)).join(", ")}
+              </p>
+            );
+          })()}
           <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : undefined}>
             <RegistroOrden texto={item.observaciones}
               onEditar={corrige ? (t) => acciones.updateActividad(item, { observaciones: t }, { sinRegistro: true }) : undefined} />
@@ -7878,7 +7908,9 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
       persist((data) => ({
         ...data,
         solicitudes: data.solicitudes.map((s) =>
-          s.id === item.solicitudId ? { ...s, tecnicoId, fechaProgramada: fecha, duracionValor, duracionUnidad, estado: estadoNuevo,
+          s.id === item.solicitudId ? { ...s, tecnicoId, fechaProgramada: fecha, duracionValor, duracionUnidad,
+            // Ya iniciada (En proceso / En espera): activar solo agenda la visita
+            estado: ["en_proceso", "espera"].includes(s.estado) ? s.estado : estadoNuevo,
             observaciones: conRegistro(s.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`)]) } : s),
       }));
     } else {
