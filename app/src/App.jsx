@@ -5092,7 +5092,7 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
       )}
 
       {tab === "programacion" && (
-        <PanelProgramacion data={data} sedes={misSedes} pendientes={pendientes} ocultarCosto
+        <PanelProgramacion data={data} sedes={misSedes} pendientes={pendientes} ocultarCosto verValor
           nota="Vista de solo lectura: aquí puedes consultar lo programado en tu sede, pero no puedes activar ni editar nada." />
       )}
 
@@ -7488,7 +7488,7 @@ function FormActivar({ item, data, onConfirm, onClose, soloTecnico }) {
   );
 }
 
-function TarjetaAgenda({ act, data, onEditar, ocultarCosto }) {
+function TarjetaAgenda({ act, data, onEditar, ocultarCosto, verValor, referencia }) {
   const esServicio = act.tipo === "servicio";
   const esPrev = act.tipo === "preventivo";
   const ver = useDetalle();
@@ -7505,11 +7505,6 @@ function TarjetaAgenda({ act, data, onEditar, ocultarCosto }) {
         </div>
         <span className="flex items-center gap-1.5 shrink-0">
           <EstadoChip estado={act.estado} />
-          {editable && (
-            <button onClick={(e) => { e.stopPropagation(); onEditar(act); }} title="Ejecutar o editar esta orden">
-              <Pencil size={13} color={COLORS.orange} />
-            </button>
-          )}
           <Info size={13} color={COLORS.slate} />
         </span>
       </div>
@@ -7533,10 +7528,27 @@ function TarjetaAgenda({ act, data, onEditar, ocultarCosto }) {
             : usuarioNombre(data.usuarios, act.tecnicoId)}
           {!esPrev && !esServicio && act.solicitanteId ? ` · Solicitó: ${usuarioNombre(data.usuarios, act.solicitanteId)}` : ""}
         </p>
-        {esServicio && !ocultarCosto && costoServicio(act) > 0 && (
-          <span className="text-[10px] font-bold shrink-0" style={cOrange}>{money(costoServicio(act))}</span>
-        )}
+        {(() => {
+          /* Valor de la actividad (supervisor y usuario; el técnico no lo ve):
+             servicio = su valor; preventivo/correctivo = materiales usados de
+             bodega más lo planificado o pedido que sigue abierto. */
+          if (!verValor && !(esServicio && !ocultarCosto)) return null;
+          if (esServicio) return costoServicio(act) > 0
+            ? <span className="text-[11px] font-bold shrink-0" style={cOrange}>{money(costoServicio(act))}</span> : null;
+          const v = referencia ? valorMaterialesOrden(act, referencia) : { total: costoConsumos(act), usado: costoConsumos(act), pedido: 0 };
+          return v.total > 0 ? (
+            <span className="text-[11px] font-bold shrink-0" style={cOrange}
+              title={`Materiales: usado ${money(v.usado)} · planificado o pedido ${money(v.pedido)}`}>{money(v.total)}</span>
+          ) : null;
+        })()}
       </div>
+      {editable && (
+        <button onClick={(e) => { e.stopPropagation(); onEditar(act); }} title="Abrir para ejecutar o editar"
+          className="mt-2 w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md border text-xs font-semibold bg-white"
+          style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
+          <Pencil size={15} /> Abrir orden
+        </button>
+      )}
     </div>
   );
 }
@@ -7559,7 +7571,7 @@ function cargaTexto(min) {
 
 /* Calendario mensual de la agenda. Se puede acotar a un grupo de sedes
    (técnico) y preseleccionar un responsable para que vea primero lo suyo. */
-function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit = "todas", onFCrit, extraCabecera }) {
+function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, verValor, fCrit = "todas", onFCrit, extraCabecera }) {
   const sedesVista = sedes || data.sedes;
   const sedeIds = sedesVista.map((s) => s.id);
 
@@ -7790,7 +7802,7 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, fCrit
                   )}
                 </div>
                 <div className="space-y-2">
-                  {dia.map((a) => <TarjetaAgenda key={a.id} act={a} data={data} onEditar={onEditar} ocultarCosto={ocultarCosto} />)}
+                  {dia.map((a) => <TarjetaAgenda key={a.id} act={a} data={data} onEditar={onEditar} ocultarCosto={ocultarCosto} verValor={verValor} referencia={referencia} />)}
                 </div>
               </>
             );
@@ -7815,7 +7827,7 @@ function FiltroCriticidad({ value, onChange }) {
   );
 }
 
-function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault, nota, onEditar, ocultarCosto, extraCabecera }) {
+function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault, nota, onEditar, ocultarCosto, verValor, extraCabecera }) {
   const [fCrit, setFCrit] = useState("todas");
   const pendientesVista = pendientes.filter(pasaCriticidad(fCrit));
   return (
@@ -7829,7 +7841,7 @@ function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault,
       <div className="w-full lg:w-2/3 xl:w-3/4">
         <SectionTitle>Calendario de programación</SectionTitle>
         <Calendario data={data} sedes={sedes} tecnicoDefault={tecnicoDefault} onEditar={onEditar} ocultarCosto={ocultarCosto}
-          fCrit={fCrit} onFCrit={setFCrit} extraCabecera={extraCabecera} />
+          fCrit={fCrit} onFCrit={setFCrit} extraCabecera={extraCabecera} verValor={verValor} />
       </div>
     </div>
   );
@@ -7889,7 +7901,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
   return (
     <div>
       <PanelProgramacion data={data} sedes={data.sedes} pendientes={pendientes} onActivar={setActivar}
-        onEditar={setEjecutar}
+        onEditar={setEjecutar} verValor
         extraCabecera={(
           <button onClick={() => novedad.setNuevo(true)}
             className="ml-1 flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-white"
