@@ -1164,6 +1164,7 @@ function getPendientes(data) {
       // antes de activar, para saber qué llevar y cuánto tiempo estimar
       fotoSolicitante: s.fotoSolicitante || "", descripcion: s.descripcion,
       sedeId: s.sedeId, faseId: s.faseId, activoId: s.activoId,
+      necesidades: s.necesidades || [],
     });
   });
 
@@ -3449,6 +3450,9 @@ function PedidosOrden({ item, acciones, supervisor }) {
   const pedidos = item.necesidades || [];
   if (!pedidos.length) return null;
   const abierto = (n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido;
+  /* El técnico corrige su planificación: anula lo que aún no se compró
+     (pendiente) o no se usó de bodega (por usar). Lo comprado, solo el supervisor. */
+  const puedeAnular = (n) => abierto(n) && (supervisor || ["pendiente", "por_usar"].includes(n.estado));
   const anular = async (n) => {
     setAnulando(null);
     const ahora = new Date();
@@ -3472,7 +3476,7 @@ function PedidosOrden({ item, acciones, supervisor }) {
               <span className="text-[10px]" style={cSlate}> · {String(n.fecha || "").split("-").reverse().join("/")} {n.hora || ""}</span>
             </span>
             <Chip color={e.color}>{n.noRequerido && n.estado !== "cancelado" ? "Anulado · a bodega" : e.label}</Chip>
-            {supervisor && abierto(n) && (anulando === n.id ? (
+            {puedeAnular(n) && (anulando === n.id ? (
               <span className="flex items-center gap-1 shrink-0 text-[10px] font-semibold">
                 <button type="button" onClick={() => anular(n)} style={{ color: COLORS.rojo }}>Anular</button>
                 <button type="button" onClick={() => setAnulando(null)} style={cSlate}>No</button>
@@ -5126,7 +5130,7 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
    10. VISTA TÉCNICO  (varias sedes: dashboard + pendientes + mis actividades)
    ========================================================================= */
 
-function TarjetaPendiente({ item, sedes, usuarios, onActivar, ocultarCosto }) {
+function TarjetaPendiente({ item, sedes, usuarios, onActivar, onPlanificar, ocultarCosto }) {
   const esPrev = item.tipo === "preventivo";
   const esServ = item.tipo === "servicio";
   const tipoColor = tipoMeta(item.tipo).color;
@@ -5169,9 +5173,18 @@ function TarjetaPendiente({ item, sedes, usuarios, onActivar, ocultarCosto }) {
           Servicio externo — ya programado. Se gestiona desde la pestaña Servicios.
         </p>
       ) : onActivar && (
-        <button onClick={onActivar} className="mt-2 w-full text-[11px] font-semibold py-1.5 rounded" style={{ background: tipoColor, color: "white" }}>
-          Activar
-        </button>
+        <div className="mt-2 flex gap-1.5">
+          <button onClick={onActivar} className="flex-1 text-[11px] font-semibold py-1.5 rounded" style={{ background: tipoColor, color: "white" }}>
+            Programar
+          </button>
+          {/* Correctivo: materiales antes de agendarlo, para saber su costo */}
+          {item.tipo === "correctivo" && onPlanificar && (
+            <button onClick={onPlanificar} className="flex-1 text-[11px] font-semibold py-1.5 rounded border bg-white"
+              style={{ borderColor: tipoColor, color: tipoColor }}>
+              Planificar{(item.necesidades || []).some((n) => !["cancelado"].includes(n.estado) && !n.noRequerido) ? " ✓" : ""}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -5181,7 +5194,7 @@ const TIPO_PLURAL = { preventivo: "Preventivos", correctivo: "Correctivos", serv
 
 /* Grupo de un tipo dentro de una sede. Colapsado por defecto para mantener
    la vista corta; se abre solo si tiene actividades urgentes. */
-function GrupoTipo({ tipo, items, todosLosSedes, usuarios, onActivar, ocultarCosto }) {
+function GrupoTipo({ tipo, items, todosLosSedes, usuarios, onActivar, onPlanificar, ocultarCosto }) {
   const urgentes = items.filter((i) => semaforoDe(i).nivel >= 3).length;
   const [open, setOpen] = useState(false);
   const meta = tipoMeta(tipo);
@@ -5202,7 +5215,8 @@ function GrupoTipo({ tipo, items, todosLosSedes, usuarios, onActivar, ocultarCos
         <div className="p-1.5 space-y-1.5" style={{ borderTop: `1px solid ${COLORS.line}` }}>
           {ordenarPorUrgencia(items).map((item) => (
             <TarjetaPendiente key={item.key} item={item} sedes={todosLosSedes} usuarios={usuarios}
-              onActivar={onActivar ? () => onActivar(item) : null} ocultarCosto={ocultarCosto} />
+              onActivar={onActivar ? () => onActivar(item) : null}
+              onPlanificar={onPlanificar ? () => onPlanificar(item) : null} ocultarCosto={ocultarCosto} />
           ))}
         </div>
       )}
@@ -5210,7 +5224,7 @@ function GrupoTipo({ tipo, items, todosLosSedes, usuarios, onActivar, ocultarCos
   );
 }
 
-function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar, ocultarCosto }) {
+function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar, onPlanificar, ocultarCosto }) {
   const [abiertas, setAbiertas] = useState({});
   const toggle = (id) => setAbiertas((p) => ({ ...p, [id]: !p[id] }));
 
@@ -5244,7 +5258,7 @@ function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar
                   if (grupo.length === 0) return null;
                   return (
                     <GrupoTipo key={`${sede.id}_${tipo}`} tipo={tipo} items={grupo}
-                      todosLosSedes={todosLosSedes} usuarios={usuarios} onActivar={onActivar} ocultarCosto={ocultarCosto} />
+                      todosLosSedes={todosLosSedes} usuarios={usuarios} onActivar={onActivar} onPlanificar={onPlanificar} ocultarCosto={ocultarCosto} />
                   );
                 })}
               </div>
@@ -5377,18 +5391,20 @@ const ESTADOS_NECESIDAD = {
      · Finalizar        → Completada; el texto queda como resolución
    Material y espera aceptan una fecha nueva, que se guarda como
    reprogramación. El supervisor, además, puede dejar una corrección. */
-function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada }) {
+function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada, soloPlanificar }) {
   const esPrev = item.tipo === "preventivo";
   const esCorr = item.tipo === "correctivo";
   // Programada: primero hay que iniciarla; después se registra lo que pasa
-  const porIniciar = item.estado === "programada";
+  /* soloPlanificar: desde Programación, antes de agendar la orden. Solo se
+     arma la lista de materiales; la orden no cambia de estado ni de fecha. */
+  const porIniciar = item.estado === "programada" && !soloPlanificar;
   const enCurso = ["en_proceso", "espera"].includes(item.estado);
-  const tipos = [
+  const tipos = soloPlanificar ? ["material"] : [
     ...(enCurso ? ["avance", "continua", "material", ...(esCorr ? ["servicio"] : []), "espera", "finalizada"] : []),
     ...(supervisor ? ["correccion"] : []),
   ];
   const corrige = supervisor;
-  const [tipo, setTipo] = useState("");
+  const [tipo, setTipo] = useState(soloPlanificar ? "material" : "");
   const [texto, setTexto] = useState("");
   const [materiales, setMateriales] = useState([]);
   const [motivo, setMotivo] = useState(MOTIVOS_ESPERA[0]);
@@ -5524,13 +5540,13 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     const usar = Math.min(q, Math.max(0, Number(m.disp) || 0));
     return { ...m, usar, comprar: Math.round((q - usar) * 1000) / 1000 };
   });
-  const conFecha = tipo === "material" || tipo === "espera" || tipo === "continua";
+  const conFecha = !soloPlanificar && (tipo === "material" || tipo === "espera" || tipo === "continua");
   const fechaActual = item.fechaProgramada || "";
   const cambiaFecha = conFecha && nuevaFecha && nuevaFecha !== fechaActual;
   const hoyStr = fmtDate(new Date());
 
   // Material usado de bodega: se puede cargar en cualquier registro de trabajo
-  const conUsados = ["avance", "continua", "material", "espera", "finalizada"].includes(tipo);
+  const conUsados = !soloPlanificar && ["avance", "continua", "material", "espera", "finalizada"].includes(tipo);
   const consumosSel = conUsados ? usados
     .filter((u) => u.usar && cantNum(u.cantidad) > 0)
     .map((u) => ({ art: stock.find((a) => a.id === u.stockId), cantidad: cantNum(u.cantidad), necId: u.necId }))
@@ -5667,9 +5683,11 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         const m = conc.mapNecesidades;
         conc.mapNecesidades = (n) => (necesidades.some((x) => x.id === n.id) ? n : m(n));
       }
-      await acciones.updateActividad(item, patch, {
+      // Planificar antes de agendar: la orden no cambia de estado ni de fecha
+      await acciones.updateActividad(item, soloPlanificar ? {} : patch, {
         comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo } : null, necesidades, ...conc,
       });
+      if (soloPlanificar) { limpiar(""); onFinalizada?.(); return; }
       limpiar(tipo === "material" ? (soloBodega ? "Planificado de bodega: se descuenta al finalizar"
         : "Planificado: lo que falta quedó en Pendientes de compra")
         : tipo === "continua" ? `Reagendada para el ${fmtDMY(nuevaFecha)}` : "Registrado en la orden");
@@ -6421,7 +6439,8 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           </Field>}
 
           {(item.necesidades || []).length > 0 && (
-            <Field label="Material pedido" hint={esSupervisor ? "Para quitar un pedido que sobra, anúlalo aquí: borrar la línea de la bitácora no lo anula." : undefined}>
+            <Field label="Material pedido" hint={esSupervisor ? "Para quitar un pedido que sobra, anúlalo aquí: borrar la línea de la bitácora no lo anula."
+              : "Puedes anular lo que aún no se compró o no se usó de bodega; para cambiar una cantidad, anula y vuelve a planificar."}>
               <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
             </Field>
           )}
@@ -7827,7 +7846,7 @@ function FiltroCriticidad({ value, onChange }) {
   );
 }
 
-function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault, nota, onEditar, ocultarCosto, verValor, extraCabecera }) {
+function PanelProgramacion({ data, sedes, pendientes, onActivar, onPlanificar, tecnicoDefault, nota, onEditar, ocultarCosto, verValor, extraCabecera }) {
   const [fCrit, setFCrit] = useState("todas");
   const pendientesVista = pendientes.filter(pasaCriticidad(fCrit));
   return (
@@ -7836,7 +7855,7 @@ function PanelProgramacion({ data, sedes, pendientes, onActivar, tecnicoDefault,
         <SectionTitle count={pendientesVista.length}>Actividades por sede</SectionTitle>
         <p className="text-[10px] mb-2" style={cSlate}>{nota}</p>
         <ArbolPendientes sedes={sedes} todosLosSedes={data.sedes} usuarios={data.usuarios}
-          pendientes={pendientesVista} onActivar={onActivar} ocultarCosto={ocultarCosto} />
+          pendientes={pendientesVista} onActivar={onActivar} onPlanificar={onPlanificar} ocultarCosto={ocultarCosto} />
       </div>
       <div className="w-full lg:w-2/3 xl:w-3/4">
         <SectionTitle>Calendario de programación</SectionTitle>
@@ -7851,6 +7870,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
   const novedad = useReportarNovedad(data, persistYa, user);
   const [activar, setActivar] = useState(null);
   const [ejecutar, setEjecutar] = useState(null);   // orden abierta para ejecutar/editar
+  const [planificar, setPlanificar] = useState(null); // correctivo sin programar: materiales
   // Solicitud que llega desde una notificación: se abre una sola vez
   const [focoAplicado, setFocoAplicado] = useState(null);
   if (foco && foco.ts !== focoAplicado) {
@@ -7901,7 +7921,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
   return (
     <div>
       <PanelProgramacion data={data} sedes={data.sedes} pendientes={pendientes} onActivar={setActivar}
-        onEditar={setEjecutar} verValor
+        onEditar={setEjecutar} verValor onPlanificar={(p) => setPlanificar(p.solicitudId)}
         extraCabecera={(
           <button onClick={() => novedad.setNuevo(true)}
             className="ml-1 flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-white"
@@ -7919,6 +7939,31 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
         <ModalReportarNovedad data={data} sedes={data.sedes} user={user} elegirSolicitante
           onSubmit={novedad.crearCorrectivo} onClose={() => novedad.setNuevo(false)} />
       )}
+
+      {planificar && (() => {
+        const sol = data.solicitudes.find((x) => x.id === planificar);
+        if (!sol) return null;
+        const item = { ...sol, tipo: "correctivo", tarea: sol.descripcion };
+        return (
+          <Modal title={`Planificar ${sol.codigo}`} onClose={() => setPlanificar(null)} wide>
+            <div className="space-y-3 text-left">
+              <p className="text-xs" style={cChar}>{sol.descripcion}</p>
+              <p className="text-[11px]" style={cSlate}>
+                Materiales para esta orden antes de programarla. Lo disponible en la bodega de la sede queda planificado
+                (se descuenta al finalizar); lo que falta pasa a Pendientes de compra. La orden no cambia de estado.
+              </p>
+              {(sol.necesidades || []).length > 0 && (
+                <Field label="Ya planificado o pedido">
+                  <PedidosOrden item={item} acciones={acciones} supervisor />
+                </Field>
+              )}
+              <RegistrarAvance item={item} data={data} acciones={acciones} supervisor soloPlanificar
+                stock={(data.stock || []).filter((x) => x.sedeId === sol.sedeId)}
+                onFinalizada={() => setPlanificar(null)} />
+            </div>
+          </Modal>
+        );
+      })()}
 
       {activar && (
         <Modal title="Activar actividad" onClose={() => setActivar(null)}>
