@@ -7535,10 +7535,10 @@ function TarjetaAgenda({ act, data, onEditar, ocultarCosto, verValor, referencia
           if (!verValor && !(esServicio && !ocultarCosto)) return null;
           if (esServicio) return costoServicio(act) > 0
             ? <span className="text-[11px] font-bold shrink-0" style={cOrange}>{money(costoServicio(act))}</span> : null;
-          const v = referencia ? valorMaterialesOrden(act, referencia) : { total: costoConsumos(act), usado: costoConsumos(act), pedido: 0 };
+          const v = referencia ? valorOrden(act, referencia, data.servicios || []) : { total: costoConsumos(act), usado: costoConsumos(act), pedido: 0, servicio: 0 };
           return v.total > 0 ? (
             <span className="text-[11px] font-bold shrink-0" style={cOrange}
-              title={`Materiales: usado ${money(v.usado)} · planificado o pedido ${money(v.pedido)}`}>{money(v.total)}</span>
+              title={`Materiales: usado ${money(v.usado)} · planificado o pedido ${money(v.pedido)}${v.servicio > 0 ? ` · servicio ${money(v.servicio)}` : ""}`}>{money(v.total)}</span>
           ) : null;
         })()}
       </div>
@@ -9023,7 +9023,7 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
   const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
   // Correctivos: valor de materiales = usado de bodega + pedido abierto (valor ref.)
   const referencia = useMemo(() => referenciasDe(data), [data]);
-  const mats = new Map(esCorr ? filas.map((r) => [r.key, valorMaterialesOrden(r, referencia)]) : []);
+  const mats = new Map(esCorr ? filas.map((r) => [r.key, valorOrden(r, referencia, data.servicios || [])]) : []);
 
   const t = fTexto.trim().toLowerCase();
   const visibles = filas
@@ -9064,8 +9064,46 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
   const vacio = <th className="px-2 pb-1.5" />;
   const abierta = abrir && (tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir);
 
+  /* PDF de lo filtrado (correctivos): primero la tabla resumen con el valor de
+     cada orden y el total, luego el detalle de cada orden con sus fotos. */
+  const [pdf, setPdf] = useState("");
+  const descargarPDF = async () => {
+    if (!visibles.length || pdf) return;
+    setPdf("Preparando…");
+    try {
+      const items = visibles.map((r) => ({ ...r, tipo, tarea: r.titulo }));
+      const filtros = [
+        fSede !== "todas" ? sedeNombre(data.sedes, fSede) : "Todas las sedes",
+        fTec !== "todos" ? (fTec === "sin" ? "Sin asignar" : usuarioNombre(data.usuarios, fTec)) : null,
+        { abiertos: "Abiertas", atrasadas: "Atrasadas", todos: "Todos los estados" }[fEstado] || ESTADOS[fEstado]?.label,
+        fDesde || fHasta ? `Programada ${fDesde || "…"} a ${fHasta || "…"}` : null,
+        t ? `Búsqueda: ${fTexto.trim()}` : null,
+      ].filter(Boolean).join(" · ");
+      const html = construirReporteHTML(items, data, {
+        titulo: esCorr ? "Correctivos" : "Preventivos", subtitulo: filtros, emitido: `${fmtDate(new Date())} ${fmtHora(new Date())}`,
+      }, esCorr ? { valorDe: (a) => mats.get(a.key)?.total || 0 } : {});
+      const blob = await generarPDF(html, { onProgreso: setPdf });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `${esCorr ? "correctivos" : "preventivos"}-${fmtDate(new Date())}.pdf`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error("[pdf]", e);
+    } finally {
+      setPdf("");
+    }
+  };
+
   return (
     <div className="space-y-2">
+      <div className="flex justify-end">
+        <button type="button" onClick={descargarPDF} disabled={!visibles.length || !!pdf}
+          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
+          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+          <Download size={13} /> {pdf || `Descargar PDF (${visibles.length})`}
+        </button>
+      </div>
       <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
         <table className="w-full text-xs text-left" style={{ minWidth: esCorr ? 1010 : 860 }}>
           <thead>
@@ -9077,7 +9115,7 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
               {encabezado("tecnico", "Técnico")}
               {encabezado("fecha", "Programada")}
               {encabezado("estado", "Estado")}
-              {esCorr && encabezado("materiales", "Materiales")}
+              {esCorr && encabezado("materiales", "Valor")}
               <th className={th} />
             </tr>
             <tr style={{ background: COLORS.cream }}>
@@ -9149,10 +9187,12 @@ function TablaActividades({ data, filas, tipo, acciones, onActivar }) {
                   return (
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">
                       {m.total > 0 ? <span className="font-bold" style={cOrange}>{money(m.total)}</span> : <span style={cSlate}>—</span>}
-                      {m.usado > 0 && m.pedido > 0 && (
-                        <span className="block text-[9px]" style={cSlate}>usado {money(m.usado)} · pedido {money(m.pedido)}</span>
-                      )}
-                      {m.pedido > 0 && !m.usado && <span className="block text-[9px]" style={cSlate}>pedido (ref.)</span>}
+                      {[m.usado > 0 && `usado ${money(m.usado)}`, m.pedido > 0 && `material ${money(m.pedido)}`, m.servicio > 0 && `${m.servicios.join(", ") || "servicio"} ${money(m.servicio)}`]
+                        .filter(Boolean).length > 1 || m.servicio > 0 ? (
+                        <span className="block text-[9px]" style={cSlate}>
+                          {[m.usado > 0 && `usado ${money(m.usado)}`, m.pedido > 0 && `material ${money(m.pedido)}`, m.servicio > 0 && `${m.servicios.join(", ") || "servicio"} ${money(m.servicio)}`].filter(Boolean).join(" · ")}
+                        </span>
+                      ) : m.pedido > 0 && <span className="block text-[9px]" style={cSlate}>material (ref.)</span>}
                     </td>
                   );
                 })()}
@@ -10447,17 +10487,31 @@ function referenciasDe(data) {
 }
 
 /* Valor de los materiales de una orden: lo usado de bodega (consumos) más lo
-   pedido que sigue abierto (comprado: lo pagado; pendiente: valor de
-   referencia). Lo entregado no se suma aparte: entra a bodega y se cuenta
-   cuando el técnico lo carga como usado. */
+   destinado a ella que aún no se usa: planificado de bodega, pedido, comprado
+   o ya entregado a bodega y todavía sin cargar como usado (comprado/entregado:
+   lo pagado; si no, valor de referencia). Al cargarlo como usado pasa a
+   "usado" (consumido) y no se cuenta dos veces. */
 function valorMaterialesOrden(item, referencia) {
   const usado = costoConsumos(item);
   const pedido = (item.necesidades || [])
-    .filter((n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido)
-    .reduce((a, n) => a + (n.estado === "comprado" && Number(n.valorCompra) > 0
+    .filter((n) => ["pendiente", "comprado", "por_usar", "entregado"].includes(n.estado) && !n.noRequerido && !n.consumido)
+    .reduce((a, n) => a + (["comprado", "entregado"].includes(n.estado) && Number(n.valorCompra) > 0
       ? Number(n.valorCompra)
       : referencia(n).unit * (Number(n.cantidad) || 0)), 0);
   return { usado, pedido, total: usado + pedido };
+}
+
+/* Valor de un servicio para planificar: lo aprobado o, si aún no se aprueba,
+   lo presupuestado (un servicio rechazado no suma). */
+const valorServicioPlan = (s) => (s.estado === "rechazada" ? 0 : Number(s.presupuestoAprobado ?? s.presupuesto) || 0);
+
+/* Valor total de una orden: materiales + los servicios que nacieron de ella
+   (Requiere servicio). Ej.: SOL-0307 con su material usado y SRV-0007. */
+function valorOrden(item, referencia, servicios = []) {
+  const m = valorMaterialesOrden(item, referencia);
+  const suyos = servicios.filter((s) => s.origenId === item.id || (item.servicioId && s.id === item.servicioId));
+  const servicio = [...new Map(suyos.map((s) => [s.id, s])).values()].reduce((a, s) => a + valorServicioPlan(s), 0);
+  return { ...m, servicio, servicios: suyos.map((s) => s.codigo).filter(Boolean), total: m.total + servicio };
 }
 
 // Encabezado de tabla que ordena al hacer clic (▲/▼)
@@ -11952,7 +12006,7 @@ function construirReporteMensualHTML(data, mes) {
         <td>${_esc(x.tarea)}</td>
         <td class="c">${_esc(x.fechaCompletada || x.fechaProgramada || x.fecha || "—")}</td>
         <td class="c">${_esc(ESTADOS[x.estado]?.label || x.estado)}</td>
-        <td class="r">${costoActividad(x) > 0 ? money(costoActividad(x)) : "—"}</td>
+        <td class="r">${costoActividadBase(x) > 0 ? money(costoActividadBase(x)) : "—"}</td>
       </tr>`).join("");
 
     return `<section class="sede pagina">
@@ -12124,7 +12178,7 @@ const costoServicio = (s) =>
   ["rechazada", "por_aprobar", "por_definir"].includes(s.estado) ? 0
     : Number(s.presupuestoAprobado ?? s.presupuesto) || 0;
 
-const costoActividad = (a) =>
+const costoActividadBase = (a) =>
   a.tipo === "servicio" ? costoServicio(a) : costoConsumos(a);
 
 /* Checklist ejecutado, para el parte de trabajo impreso.
@@ -12437,9 +12491,10 @@ const FOTOS_CSS = `.fotos{display:grid;gap:6px}
 .fotos img{display:block;max-width:100%;width:auto;height:auto}
 .fotos figcaption{font-size:6.8pt;color:#8D939B;margin-top:2px;text-align:center}`;
 
-function construirReporteHTML(items, data, meta) {
+function construirReporteHTML(items, data, meta, { valorDe } = {}) {
+  // Valor de cada orden: por defecto lo consumido; la tabla de Actividades pasa el valor total
+  const costoActividad = valorDe || costoActividadBase;
   const esc = (v) => String(v ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const nom = (id) => esc(usuarioNombre(data.usuarios, id));
 
   const filas = items.map((a, i) => {
     const t = tiempoActividad(a);
@@ -12490,13 +12545,7 @@ function construirReporteHTML(items, data, meta) {
 
       ${checklistHTML(a.checklist)}
       ${fotosHTML(a)}
-      ${(a.reprogramaciones || []).length ? `<div class="blk"><h4>Reprogramaciones (${a.reprogramaciones.length})</h4>${
-        a.reprogramaciones.map((r) => `<div class="rep">
-          <b>${esc(r.fechaAnterior || "sin fecha")} → ${esc(r.fechaNueva)}</b> · ${esc(r.motivo)}
-          ${r.detalle ? `<br><span>${esc(r.detalle)}</span>` : ""}
-          <br><span class="mut">${esc(nom(r.usuarioId))} · ${esc(r.sello)}</span>
-        </div>`).join("")
-      }</div>` : ""}
+      ${/* Sin historial de modificaciones (reprogramaciones, bitácora): ocupa espacio */ ""}
       ${a.resolucion ? `<div class="blk"><h4>Resolución</h4><p>${esc(a.resolucion)}</p></div>` : ""}
       ${consumos ? `<div class="blk"><h4>Consumo de bodega</h4><table class="mini"><tbody>${consumos}</tbody></table></div>` : ""}
       ${materiales ? `<div class="blk"><h4>Materiales comprados (registro anterior)</h4><table class="mini"><tbody>${materiales}</tbody></table>${a.materialesLiquidados ? '<p class="mut">Solo consulta: su costo ya está incluido en el consumo de bodega.</p>' : ""}</div>` : ""}
