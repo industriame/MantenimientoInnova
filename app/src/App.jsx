@@ -86,6 +86,11 @@ const ESTADOS = {
   // Servicio recién pasado desde una solicitud: el supervisor completa tipo
   // de proveedor y presupuesto antes de enviarlo a aprobación del cliente
   por_definir: { label: "Por definir", color: "#8D6FB8" },
+  // Líneas de servicio dentro de una orden
+  por_valorar: { label: "Por valorar", color: COLORS.ambar },
+  por_proformar: { label: "Lista para proforma", color: COLORS.orange },
+  en_proforma: { label: "En proforma", color: "#7B5EA7" },
+  ejecutado: { label: "Ejecutado", color: COLORS.verde },
 };
 const ESTADOS_EJECUCION = ["programada", "en_proceso", "espera", "completada"];
 // Estados en los que la actividad sigue viva (ya activada, aún sin cerrar)
@@ -1707,6 +1712,8 @@ function useAcciones(data, persist, usuario) {
         };
       });
     },
+    agregarCatalogoServicio: (c) =>
+      persist((d) => ({ ...d, catalogoServicios: [...(d.catalogoServicios || []), c] })),
     updateActividad: (item, patch, opciones = {}) => {
       /* Cada guardado deja rastro: se comparan los campos seguidos y se anexan
          al log de la actividad. Queda oculto en la tarjeta y se consulta desde
@@ -3461,6 +3468,134 @@ function PedidosOrden({ item, acciones, supervisor }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/* ---- Servicios externos como líneas de la orden ----
+   Un servicio ya no abre otra orden: es una línea de la misma, como un
+   material. Cada línea lleva tipo, detalle, unidad, cantidad y costo (lo
+   pone el supervisor) y sigue su propio estado: por valorar → lista para
+   proforma → en proforma → aprobada → ejecutada (o rechazada). */
+const TIPOS_SERVICIO = ["Obra Civil", "Eléctrico/Electrónico", "Cerrajería", "Generadores", "HVAC", "Limpieza Especial", "Vidriería", "Especialidades"];
+const lineasDe = (o) => o?.serviciosReq || [];
+const totalLinea = (l) => (l.costo === null || l.costo === undefined || l.costo === "" ? 0 : (Number(l.cantidad) || 1) * (Number(l.costo) || 0));
+const ESTADOS_LINEA_EDITABLES = ["por_valorar", "por_proformar", "rechazada"];
+
+function ServiciosOrden({ item, data, acciones, supervisor }) {
+  const [agregando, setAgregando] = useState(false);
+  const vacio = { origen: "", tipo: TIPOS_SERVICIO[0], detalle: "", unidad: "servicio", cantidad: "1", costo: "", guardarCatalogo: false };
+  const [f, setF] = useState(vacio);
+  const lineas = lineasDe(item);
+  const catalogo = data.catalogoServicios || [];
+  const guardar = async (nuevas, texto) => {
+    await acciones.updateActividad(item, { serviciosReq: nuevas }, { sinRegistro: true, comentario: texto ? { texto, etiqueta: "servicio" } : undefined });
+  };
+  const elegirOrigen = (id) => {
+    const c = catalogo.find((x) => x.id === id);
+    setF(c ? { ...f, origen: id, tipo: c.tipo, detalle: c.desc, unidad: c.unidad || "servicio", costo: supervisor ? String(c.costo ?? "") : "", guardarCatalogo: false }
+      : { ...f, origen: "" });
+  };
+  const agregar = async () => {
+    const detalle = f.detalle.trim();
+    if (!detalle) return;
+    const costo = supervisor && f.costo !== "" ? Number(f.costo) : null;
+    const linea = {
+      id: uid("lin"), tipo: f.tipo, detalle, unidad: f.unidad.trim() || "servicio", cantidad: Number(f.cantidad) || 1,
+      costo, estado: costo == null ? "por_valorar" : "por_proformar", catalogoId: f.origen || "",
+      creadoPor: acciones.usuario?.id || "", creadoEn: fmtDate(new Date()),
+    };
+    if (f.guardarCatalogo && !f.origen && supervisor) acciones.agregarCatalogoServicio({ id: uid("cat"), tipo: f.tipo, desc: detalle, unidad: linea.unidad, costo: costo ?? 0 });
+    await guardar([...lineas, linea], `Servicio requerido (${f.tipo}): ${detalle}`);
+    setF(vacio); setAgregando(false);
+  };
+  const cambiar = (id, p, texto) => guardar(lineas.map((l) => (l.id === id ? { ...l, ...p } : l)), texto);
+  const ponerValor = (l, v) => {
+    const costo = v === "" ? null : Number(v);
+    cambiar(l.id, { costo, estado: ["por_valorar", "por_proformar"].includes(l.estado) ? (costo == null ? "por_valorar" : "por_proformar") : l.estado },
+      costo == null ? "" : `Servicio ${l.tipo} valorado en ${money(costo * (Number(l.cantidad) || 1))}`);
+  };
+  const campo = "border rounded-md px-2 py-1.5 text-xs bg-white w-full";
+  return (
+    <div className="space-y-1.5 text-left">
+      {lineas.length > 0 && (
+        <div className="border rounded-md bg-white" style={{ borderColor: COLORS.line }}>
+          {lineas.map((l, k) => {
+            const e = ESTADOS[l.estado] || ESTADOS.por_valorar;
+            const editable = ESTADOS_LINEA_EDITABLES.includes(l.estado);
+            return (
+              <div key={l.id} className="px-2 py-1.5 text-[11px] space-y-1" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+                <div className="flex items-start gap-1.5">
+                  <span className="flex-1 min-w-0 break-words" style={l.estado === "rechazada" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
+                    <b>{l.tipo}</b> · {l.detalle}
+                    <span className="text-[10px]" style={cSlate}> · {l.cantidad} {l.unidad}</span>
+                    {l.migradoDe && <span className="text-[10px]" style={cSlate}> · de {l.migradoDe}</span>}
+                  </span>
+                  <Chip color={e.color}>{e.label}</Chip>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {supervisor && (
+                    editable ? (
+                      <label className="flex items-center gap-1 text-[10px]" style={cSlate}>
+                        Costo unitario $
+                        <input type="number" min="0" step="0.01" defaultValue={l.costo ?? ""} onBlur={(ev) => { if (ev.target.value !== String(l.costo ?? "")) ponerValor(l, ev.target.value); }}
+                          className="border rounded px-1.5 py-0.5 text-[11px] w-20 text-right bg-white" style={inputStyle} />
+                      </label>
+                    ) : null
+                  )}
+                  {supervisor && <span className="font-semibold" style={cOrange}>{l.costo == null ? "Sin valor" : money(totalLinea(l))}</span>}
+                  <span className="flex-1" />
+                  {supervisor && l.estado === "aprobada" && (
+                    <button type="button" className="text-[10px] font-semibold" style={{ color: COLORS.verde }}
+                      onClick={() => cambiar(l.id, { estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) }, `Servicio ${l.tipo} ejecutado`)}>Marcar ejecutado</button>
+                  )}
+                  {supervisor && l.estado === "rechazada" && (
+                    <button type="button" className="text-[10px] font-semibold" style={cOrange}
+                      onClick={() => cambiar(l.id, { estado: l.costo == null ? "por_valorar" : "por_proformar", motivoRechazo: "" }, `Servicio ${l.tipo} replanteado`)}>Replantear</button>
+                  )}
+                  {(editable || (!supervisor && l.estado === "por_valorar")) && (
+                    <button type="button" className="text-[10px] font-semibold" style={{ color: COLORS.rojo }}
+                      onClick={() => guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`)}>Quitar</button>
+                  )}
+                </div>
+                {l.estado === "rechazada" && l.motivoRechazo && <p className="text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {l.motivoRechazo}</p>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {agregando ? (
+        <div className="border rounded-md p-2 space-y-1.5 bg-white" style={{ borderColor: COLORS.line }}>
+          <select value={f.origen} onChange={(e) => elegirOrigen(e.target.value)} className={campo} style={inputStyle}>
+            <option value="">Servicio nuevo</option>
+            {catalogo.map((c) => <option key={c.id} value={c.id}>{c.tipo} · {c.desc}{supervisor ? ` (${money(c.costo)} / ${c.unidad})` : ""}</option>)}
+          </select>
+          <div className="grid grid-cols-2 gap-1.5">
+            <select value={f.tipo} onChange={(e) => setF({ ...f, tipo: e.target.value })} className={campo} style={inputStyle}>
+              {TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}
+            </select>
+            <input value={f.unidad} onChange={(e) => setF({ ...f, unidad: e.target.value })} placeholder="Unidad (servicio, m², equipo…)" className={campo} style={inputStyle} />
+            <input type="number" min="1" step="any" value={f.cantidad} onChange={(e) => setF({ ...f, cantidad: e.target.value })} placeholder="Cantidad" className={campo} style={inputStyle} />
+            {supervisor && <input type="number" min="0" step="0.01" value={f.costo} onChange={(e) => setF({ ...f, costo: e.target.value })} placeholder="Costo unitario (vacío = por valorar)" className={campo} style={inputStyle} />}
+          </div>
+          <textarea value={f.detalle} onChange={(e) => setF({ ...f, detalle: e.target.value })} rows={2} placeholder="Detalle del problema o de lo requerido"
+            className={`${campo} resize-none`} style={inputStyle} />
+          {supervisor && !f.origen && (
+            <label className="flex items-center gap-1.5 text-[11px]" style={cSlate}>
+              <input type="checkbox" checked={f.guardarCatalogo} onChange={(e) => setF({ ...f, guardarCatalogo: e.target.checked })} />
+              Guardar en el catálogo de servicios
+            </label>
+          )}
+          <div className="flex gap-1.5">
+            <button type="button" onClick={() => { setAgregando(false); setF(vacio); }} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold border bg-white" style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Cancelar</button>
+            <button type="button" disabled={!f.detalle.trim()} onClick={agregar} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold text-white disabled:opacity-40" style={{ background: "#3B6EA5" }}>Agregar servicio</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setAgregando(true)} className="text-[11px] font-semibold px-2.5 py-1.5 rounded-md border bg-white"
+          style={{ borderColor: "#3B6EA5", color: "#3B6EA5" }}>+ {supervisor ? "Agregar servicio" : "Requerir servicio"}</button>
+      )}
+      {!supervisor && <p className="text-[10px]" style={cSlate}>El supervisor pone el valor y lo manda a proforma; la orden sigue siendo la misma.</p>}
     </div>
   );
 }
@@ -5375,14 +5510,13 @@ const ESTADOS_NECESIDAD = {
    reprogramación. El supervisor, además, puede dejar una corrección. */
 function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada, soloPlanificar }) {
   const esPrev = item.tipo === "preventivo";
-  const esCorr = item.tipo === "correctivo";
   // Programada: primero hay que iniciarla; después se registra lo que pasa
   /* soloPlanificar: desde Programación, antes de agendar la orden. Solo se
      arma la lista de materiales; la orden no cambia de estado ni de fecha. */
   const porIniciar = item.estado === "programada" && !soloPlanificar;
   const enCurso = ["en_proceso", "espera"].includes(item.estado);
   const tipos = soloPlanificar ? ["material"] : [
-    ...(enCurso ? ["avance", "continua", "material", ...(esCorr ? ["servicio"] : []), "espera", "finalizada"] : []),
+    ...(enCurso ? ["avance", "continua", "material", "espera", "finalizada"] : []),
     ...(supervisor ? ["correccion"] : []),
   ];
   const corrige = supervisor;
@@ -6429,6 +6563,11 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             <Field label="Material pedido" hint={esSupervisor ? "Para quitar un pedido que sobra, anúlalo aquí: borrar la línea de la bitácora no lo anula."
               : "Puedes anular lo que aún no se compró o no se usó de bodega; para cambiar una cantidad, anula y vuelve a planificar."}>
               <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
+            </Field>
+          )}
+          {(item.tipo === "correctivo" || item.tipo === "preventivo") && (
+            <Field label="Servicios externos" hint="Planifica el servicio dentro de esta orden: no se abre otra. Pasan a la lista de servicios para la proforma.">
+              <ServiciosOrden item={item} data={data} acciones={acciones} supervisor={esSupervisor} />
             </Field>
           )}
           <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : undefined}>
@@ -8473,7 +8612,46 @@ function rechazoEnOrigen(d, servicios, autor) {
   }) };
 }
 
-const ORDEN_ESTADO_SRV = ["por_definir", "por_aprobar", "aprobada", "programada", "en_proceso", "completada", "rechazada"];
+/* Migración al modelo nuevo: un servicio (SRV) que nació de un correctivo
+   pasa a ser una línea de servicio de ese mismo correctivo y el SRV se quita,
+   para que la actividad no quede duplicada. Los servicios sin orden de origen
+   no se tocan. */
+const candidatosMigracion = (d) => (d.servicios || [])
+  .map((s) => ({ s, o: (d.solicitudes || []).find((x) => x.id === s.origenId) })).filter((x) => x.o);
+const estadoLineaDesdeSrv = (s) => ({
+  por_definir: Number(s.presupuesto) > 0 ? "por_proformar" : "por_valorar", por_aprobar: "en_proforma",
+  aprobada: "aprobada", programada: "aprobada", en_proceso: "aprobada", espera: "aprobada", completada: "ejecutado", rechazada: "rechazada",
+}[s.estado] || "por_valorar");
+function migrarServiciosAOrden(d, autor) {
+  const cand = candidatosMigracion(d);
+  if (!cand.length) return d;
+  const porOrden = new Map();
+  cand.forEach(({ s, o }) => {
+    const valor = s.presupuestoAprobado != null && !["por_definir", "por_aprobar", "rechazada"].includes(s.estado) ? Number(s.presupuestoAprobado) : Number(s.presupuesto) || 0;
+    const linea = {
+      id: uid("lin"), tipo: TIPOS_SERVICIO.includes(s.tipoProveedor) ? s.tipoProveedor : "Especialidades",
+      detalle: s.trabajo || s.detalle || s.descripcion || "Servicio", unidad: "servicio", cantidad: 1,
+      costo: valor > 0 ? valor : null, estado: estadoLineaDesdeSrv(s), proveedor: s.proveedor || "", motivoRechazo: s.motivoRechazo || "",
+      migradoDe: s.codigo, creadoEn: s.fechaReporte || s.createdAt || "",
+    };
+    porOrden.set(o.id, [...(porOrden.get(o.id) || []), { linea, srv: s }]);
+  });
+  marcarBorrado("servicios", cand.map(({ s }) => s.id));
+  return {
+    ...d,
+    solicitudes: (d.solicitudes || []).map((x) => {
+      const m = porOrden.get(x.id);
+      if (!m) return x;
+      return {
+        ...x, serviciosReq: [...lineasDe(x), ...m.map((y) => y.linea)], servicioId: "", servicioCodigo: "",
+        observaciones: conRegistro(x.observaciones, m.map((y) => lineaRegistro(autor, `Servicio ${y.srv.codigo} integrado a esta orden como línea de servicio`, "servicio"))),
+      };
+    }),
+    servicios: (d.servicios || []).filter((s) => !cand.some((c) => c.s.id === s.id)),
+  };
+}
+
+const ORDEN_ESTADO_SRV = ["por_definir", "por_valorar", "por_proformar", "en_proforma", "por_aprobar", "aprobada", "programada", "en_proceso", "ejecutado", "completada", "rechazada"];
 // Orden de los estados de preventivos y correctivos (para ordenar y filtrar la tabla de Actividades)
 const ORDEN_ESTADO_ACT = ["pendiente", "programada", "en_proceso", "espera", "completada"];
 /* Filtro de encabezado por rango de fechas: desde / hasta (ambos opcionales) */
@@ -8492,7 +8670,7 @@ const TIPOS_ACTIVIDAD = [
   { id: "servicio", label: "Servicio" },
 ];
 const ESTADOS_FILTRO = [...new Set([...ORDEN_ESTADO_ACT, ...ORDEN_ESTADO_SRV])];
-const ESTADOS_CERRADOS = ["completada", "rechazada"];
+const ESTADOS_CERRADOS = ["completada", "rechazada", "ejecutado"];
 
 /* Planificar un correctivo sin programar: materiales antes de agendarlo.
    Lo disponible en la bodega de la sede queda por usar; lo que falta pasa a
@@ -8517,6 +8695,9 @@ function ModalPlanificar({ data, acciones, solicitudId, supervisor, onClose }) {
         <RegistrarAvance item={item} data={data} acciones={acciones} supervisor={supervisor} soloPlanificar
           stock={(data.stock || []).filter((x) => x.sedeId === sol.sedeId)}
           onFinalizada={onClose} />
+        <Field label="Servicios externos">
+          <ServiciosOrden item={item} data={data} acciones={acciones} supervisor={supervisor} />
+        </Field>
       </div>
     </Modal>
   );
@@ -8636,14 +8817,24 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const [gestionar, setGestionar] = useState(null);
   const [sel, setSel] = useState([]);               // servicios marcados
   const [rechazo, setRechazo] = useState(null);
+  const [confirmaMigrar, setConfirmaMigrar] = useState(false);
   const [progPdf, setProgPdf] = useState("");
   const [pdf, setPdf] = useState("");
 
   /* ---- Filas: una por actividad, con los mismos campos para los tres tipos ---- */
   const nombreDe = (id) => (id ? usuarioNombre(data.usuarios, id) : "");
   const filas = [];
+  // Cada servicio de una orden es una fila propia de tipo Servicio, ligada a su orden
+  const pushLineas = (o, tipoOrden) => lineasDe(o).forEach((l) => filas.push({
+    key: `lin:${o.id}:${l.id}`, id: l.id, tipo: "servicio", linea: { ordenId: o.id, tipoOrden, id: l.id, l },
+    codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
+    titulo: l.detalle, subtipo: l.tipo, detalle: `${l.cantidad} ${l.unidad} · ${o.descripcion || o.tarea || ""}`, criticidad: o.criticidad || "",
+    responsable: "", fSol: o.fecha || o.createdAt || "", fProg: o.fechaProgramada || "", estado: l.estado,
+    valor: l.estado === "rechazada" ? 0 : totalLinea(l), valorSrv: l.estado === "rechazada" ? 0 : totalLinea(l), raw: null,
+  }));
   (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || o.tecnicoId === user.id)).forEach((o) => {
     const v = valorMaterialesOrden(o, referencia);
+    pushLineas(o, "preventivo");
     filas.push({
       key: o.id, id: o.id, tipo: "preventivo", codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
       titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
@@ -8661,6 +8852,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   }
   (data.solicitudes || []).filter((s) => idsSede.includes(s.sedeId) && (esAdmin || s.tecnicoId === user.id)).forEach((s) => {
     const v = valorMaterialesOrden(s, referencia);
+    pushLineas(s, "correctivo");
     filas.push({
       key: s.id, id: s.id, tipo: "correctivo", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
       titulo: s.descripcion || "", criticidad: s.criticidad || "", responsable: nombreDe(s.tecnicoId), tecnicoId: s.tecnicoId || "",
@@ -8750,10 +8942,26 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   /* ---- Servicios: acciones por lote sobre lo marcado ---- */
   const mostrarLote = esAdmin && tiposSel.includes("servicio");
   const todosSrv = data.servicios || [];
-  const seleccionados = todosSrv.filter((s) => sel.includes(s.id));
-  const totalSel = seleccionados.reduce((a, s) => a + valorSrv(s), 0);
+  const candidatos = candidatosMigracion(data);
+  // Lo marcado son servicios sueltos (SRV) y/o líneas de servicio de una orden
+  const marcadas = filas.filter((r) => r.tipo === "servicio" && sel.includes(r.key));
+  const seleccionados = marcadas.filter((r) => !r.linea).map((r) => r.raw);
+  const lineasSel = marcadas.filter((r) => r.linea);
+  const totalSel = marcadas.reduce((a, r) => a + r.valorSrv, 0);
+  const nSel = marcadas.length;
   const srvVisibles = visibles.filter((r) => r.tipo === "servicio");
-  const todosMarcados = srvVisibles.length > 0 && srvVisibles.every((r) => sel.includes(r.id));
+  const todosMarcados = srvVisibles.length > 0 && srvVisibles.every((r) => sel.includes(r.key));
+  // Cambia líneas de servicio de sus órdenes (preventivas o correctivas)
+  const setLineas = (refs, fn, nota) => persist((d) => {
+    const ids = new Set(refs.map((x) => `${x.tipoOrden}:${x.ordenId}:${x.id}`));
+    const toca = (o, tipoOrden) => lineasDe(o).some((l) => ids.has(`${tipoOrden}:${o.id}:${l.id}`));
+    const actualizar = (o, tipoOrden) => (!toca(o, tipoOrden) ? o : {
+      ...o,
+      serviciosReq: lineasDe(o).map((l) => (ids.has(`${tipoOrden}:${o.id}:${l.id}`) ? fn(l) : l)),
+      ...(nota ? { observaciones: conRegistro(o.observaciones, [lineaRegistro(user?.nombre, nota, "servicio")]) } : {}),
+    });
+    return { ...d, ordenes: (d.ordenes || []).map((o) => actualizar(o, "preventivo")), solicitudes: (d.solicitudes || []).map((o) => actualizar(o, "correctivo")) };
+  });
   const setSrv = (ids, fn) => persist((d) => ({ ...d, servicios: (d.servicios || []).map((x) => (ids.includes(x.id) ? fn(x) : x)) }));
   const completo = (s) => !!(s.trabajo || "").trim() && Number(s.presupuesto) > 0;
   const ahora = () => `${fmtDate(new Date())} · ${fmtHora(new Date())}`;
@@ -8763,15 +8971,23 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   });
   const paraAprobar = seleccionados.filter((s) => (s.estado === "por_aprobar" || s.estado === "por_definir") && completo(s));
   const paraRechazar = seleccionados.filter((s) => ["por_definir", "por_aprobar"].includes(s.estado));
+  // Una línea se puede decidir desde que tiene valor (con o sin proforma emitida)
+  const lineasAprobar = lineasSel.filter((r) => ["por_proformar", "en_proforma"].includes(r.estado));
+  const nAprobar = paraAprobar.length + lineasAprobar.length;
+  const nRechazar = paraRechazar.length + lineasAprobar.length;
   const aprobar = () => {
-    setSrv(paraAprobar.map((s) => s.id), (x) => ({ ...x, estado: "aprobada", presupuestoAprobado: Number(x.presupuesto) || 0, decididoEn: ahora(),
+    if (paraAprobar.length) setSrv(paraAprobar.map((s) => s.id), (x) => ({ ...x, estado: "aprobada", presupuestoAprobado: Number(x.presupuesto) || 0, decididoEn: ahora(),
       ...registrar(x, `Aprobado por ${money(x.presupuesto || 0)}`, x.estado, "aprobada") }));
+    if (lineasAprobar.length) setLineas(lineasAprobar.map((r) => r.linea), (l) => ({ ...l, estado: "aprobada", decididoEn: fmtDate(new Date()) }),
+      `Servicio aprobado (${lineasAprobar.length} línea(s))`);
     setSel([]);
   };
   const rechazar = () => {
     const ids = paraRechazar.map((s) => s.id);
     const motivo = (rechazo || "").trim();
-    persist((d) => {
+    if (lineasAprobar.length) setLineas(lineasAprobar.map((r) => r.linea), (l) => ({ ...l, estado: "rechazada", motivoRechazo: motivo, decididoEn: fmtDate(new Date()) }),
+      `Servicio rechazado: ${motivo}. La orden sigue abierta para replantearlo`);
+    if (ids.length) persist((d) => {
       const servicios = (d.servicios || []).map((x) => (ids.includes(x.id) ? {
         ...x, estado: "rechazada", motivoRechazo: motivo, decididoEn: ahora(),
         ...registrar(x, `Rechazado: ${motivo}`, x.estado, "rechazada"),
@@ -8788,16 +9004,25 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     URL.revokeObjectURL(url);
   };
   const proforma = async () => {
-    if (!seleccionados.length) return;
+    if (!nSel) return;
     setProgPdf("Preparando…");
     try {
-      descargar(await generarPDF(construirProformaHTML(seleccionados, data), { onProgreso: setProgPdf }), `proforma-servicios-${fmtDate(new Date())}.pdf`);
+      // Cada línea sale en la proforma con el detalle de la orden de la que nace
+      const deLineas = lineasSel.map((r) => {
+        const o = (r.linea.tipoOrden === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === r.linea.ordenId) || {};
+        return { ...o, id: r.key, codigo: o.codigo, origenCodigo: undefined, trabajo: `${r.linea.l.tipo}: ${r.linea.l.detalle}`, tipoProveedor: r.linea.l.tipo,
+          presupuesto: totalLinea(r.linea.l), detalle: `${r.linea.l.cantidad} ${r.linea.l.unidad} × ${money(r.linea.l.costo || 0)}`,
+          descripcion: o.descripcion || o.tarea || "", desdeSolicitud: true };
+      });
+      descargar(await generarPDF(construirProformaHTML([...seleccionados, ...deLineas], data), { onProgreso: setProgPdf }), `proforma-servicios-${fmtDate(new Date())}.pdf`);
+      const listas = lineasSel.filter((r) => r.estado === "por_proformar");
+      if (listas.length) setLineas(listas.map((r) => r.linea), (l) => ({ ...l, estado: "en_proforma", proformaEn: fmtDate(new Date()) }), `Servicio enviado en proforma (${listas.length} línea(s))`);
     } catch (e) { console.error("[proforma]", e); } finally { setProgPdf(""); }
   };
 
   /* ---- PDF de lo filtrado: primero la tabla con valores y total; luego cada orden con sus fotos ---- */
   const descargarPDF = async () => {
-    const reales = visibles.filter((r) => r.raw);
+    const reales = visibles.filter((r) => r.raw && !r.linea);
     if (!reales.length || pdf) return;
     setPdf("Preparando…");
     try {
@@ -8953,21 +9178,41 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         </div>
       </div>
 
+      {/* Migración: servicios que nacieron de un correctivo y duplican su actividad */}
+      {esAdmin && candidatos.length > 0 && (
+        <div className="rounded-md p-2.5 border text-xs space-y-1.5" style={{ borderColor: COLORS.ambar, background: `${COLORS.ambar}12`, color: COLORS.charcoal }}>
+          <p>
+            <b>{candidatos.length} servicio(s) nacieron de un correctivo</b> y hoy duplican su actividad:{" "}
+            {candidatos.map(({ s, o }) => `${s.codigo} (de ${o.codigo})`).join(", ")}.
+          </p>
+          {confirmaMigrar ? (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span>Cada servicio pasa a ser una línea de su correctivo y el SRV se quita. No se puede deshacer.</span>
+              <button type="button" onClick={() => { persist((d) => migrarServiciosAOrden(d, user?.nombre)); setConfirmaMigrar(false); }}
+                className={btnLote} style={{ background: COLORS.ambar }}>Sí, migrar</button>
+              <button type="button" onClick={() => setConfirmaMigrar(false)} className="text-[11px] font-semibold" style={cSlate}>Cancelar</button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setConfirmaMigrar(true)} className={btnLote} style={{ background: COLORS.ambar }}>Integrar a sus órdenes</button>
+          )}
+        </div>
+      )}
+
       {/* Servicios: proforma, aprobar o rechazar lo marcado */}
       {mostrarLote && (
         <>
           <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
             <span className="text-xs mr-auto" style={cChar}>
-              {seleccionados.length ? <>{seleccionados.length} servicio(s) marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca servicios en la tabla para la proforma, aprobar o rechazar varios a la vez."}
+              {nSel ? <>{nSel} servicio(s) marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca servicios en la tabla para la proforma, aprobar o rechazar varios a la vez."}
             </span>
-            <button disabled={!seleccionados.length || !!progPdf} onClick={proforma} className={btnLote} style={{ background: COLORS.charcoal }}>
+            <button disabled={!nSel || !!progPdf} onClick={proforma} className={btnLote} style={{ background: COLORS.charcoal }}>
               {progPdf || "Proforma PDF"}
             </button>
-            <button disabled={!paraAprobar.length} onClick={aprobar} className={btnLote} style={{ background: COLORS.verde }}>
-              Aprobar{paraAprobar.length ? ` (${paraAprobar.length})` : ""}
+            <button disabled={!nAprobar} onClick={aprobar} className={btnLote} style={{ background: COLORS.verde }}>
+              Aprobar{nAprobar ? ` (${nAprobar})` : ""}
             </button>
-            <button disabled={!paraRechazar.length} onClick={() => setRechazo("")} className={btnLote} style={{ background: COLORS.rojo }}>
-              Rechazar{paraRechazar.length ? ` (${paraRechazar.length})` : ""}
+            <button disabled={!nRechazar} onClick={() => setRechazo("")} className={btnLote} style={{ background: COLORS.rojo }}>
+              Rechazar{nRechazar ? ` (${nRechazar})` : ""}
             </button>
           </div>
           {rechazo !== null && (
@@ -8988,7 +9233,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               {mostrarLote && (
                 <th className={th}>
                   <input type="checkbox" checked={todosMarcados} title="Marcar los servicios filtrados"
-                    onChange={() => setSel(todosMarcados ? sel.filter((id) => !srvVisibles.some((r) => r.id === id)) : [...new Set([...sel, ...srvVisibles.map((r) => r.id)])])} />
+                    onChange={() => setSel(todosMarcados ? sel.filter((id) => !srvVisibles.some((r) => r.key === id)) : [...new Set([...sel, ...srvVisibles.map((r) => r.key)])])} />
                 </th>
               )}
               {cab("codigo", "Código", filtroLista("codigo", "Código"))}
@@ -9008,13 +9253,14 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
             )}
             {visibles.map((r) => {
               const esSrv = r.tipo === "servicio";
-              const s = esSrv ? r.raw : null;
+              const esLinea = !!r.linea;
+              const s = esSrv && !esLinea ? r.raw : null;
               const ok = s && completo(s);
               return (
-                <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.id) && esSrv ? `${COLORS.orange}0D` : atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
+                <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) && esSrv ? `${COLORS.orange}0D` : atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
                   {mostrarLote && (
                     <td className="px-2 py-1.5">
-                      {esSrv && <input type="checkbox" checked={sel.includes(r.id)} onChange={() => alternar(sel, setSel, r.id)} />}
+                      {esSrv && <input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(sel, setSel, r.key)} />}
                     </td>
                   )}
                   <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>
@@ -9028,9 +9274,11 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                     <span className="block text-[10px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
                   </td>
                   <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 300 }}>
+                    {r.subtipo && <b className="text-[10px] uppercase mr-1" style={{ color: "#3B6EA5" }}>{r.subtipo} ·</b>}
                     {r.titulo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
                     {esSrv && r.detalle && <span className="text-[10px] line-clamp-2" style={cSlate}>{r.detalle}</span>}
-                    {esSrv && s.motivoRechazo && s.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {s.motivoRechazo}</span>}
+                    {esLinea && r.linea.l.motivoRechazo && r.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {r.linea.l.motivoRechazo}</span>}
+                    {esSrv && !esLinea && s.motivoRechazo && s.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {s.motivoRechazo}</span>}
                     {r.cierre === "paliativo" && <span className="text-[9px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
                   </td>
                   <td className="px-2 py-1.5">
@@ -9043,7 +9291,10 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   <td className="px-2 py-1.5"><EstadoChip estado={r.estado} motivo={r.motivoEspera} /></td>
                   {esAdmin && (
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">
-                      {esSrv ? (
+                      {esLinea ? (
+                        r.linea.l.costo == null ? <span className="text-[10px] font-semibold" style={{ color: COLORS.ambar }}>Por valorar</span>
+                          : <b style={{ ...cOrange, ...(r.estado === "rechazada" ? { textDecoration: "line-through", opacity: 0.6 } : {}) }}>{money(totalLinea(r.linea.l))}</b>
+                      ) : esSrv ? (
                         <>
                           <b style={{ ...cOrange, ...(s.estado === "rechazada" ? { textDecoration: "line-through", opacity: 0.6 } : {}) }}>{r.valorSrv > 0 ? money(r.valorSrv) : "—"}</b>
                           {s.presupuestoAprobado != null && Number(s.presupuestoAprobado) !== Number(s.presupuesto) && !["por_definir", "por_aprobar"].includes(s.estado) && (
@@ -9063,7 +9314,12 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   <td className="px-2 py-1.5 whitespace-nowrap text-right">
                     <div className="flex items-center gap-2 justify-end">
                       {r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan))
-                        : esSrv ? (
+                        : esLinea ? (
+                          <>
+                            {esAdmin && r.estado === "aprobada" && accion("Ejecutado", COLORS.verde, () => setLineas([r.linea], (l) => ({ ...l, estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) }), "Servicio ejecutado"))}
+                            {accion("Abrir orden", COLORS.charcoal, () => setAbrir({ id: r.linea.ordenId, tipo: r.linea.tipoOrden }))}
+                          </>
+                        ) : esSrv ? (
                           esAdmin ? (
                             <>
                               {s.estado === "por_definir" && accion(ok ? "Modificar" : "Completar", COLORS.orange, () => setModal({ srv: s, enviar: true }))}
