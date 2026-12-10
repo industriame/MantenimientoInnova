@@ -3537,7 +3537,8 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
         <div className="border rounded-md bg-white" style={{ borderColor: COLORS.line }}>
           {lineas.map((l, k) => {
             const e = ESTADOS[estadoLinea(item, l)] || ESTADOS.por_valorar;
-            const quitable = ESTADOS_LINEA_EDITABLES.includes(l.estado);
+            const yaDecidido = ["en_proforma", "aprobada"].includes(l.estado);
+            const quitable = ESTADOS_LINEA_EDITABLES.includes(l.estado) || (supervisor && yaDecidido);
             return (
               <div key={l.id} style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
               <div className="flex items-start gap-1.5 px-2 py-1.5 text-[11px]">
@@ -3554,7 +3555,12 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
               </div>
               {quitando === l.id && (
                 <div className="mx-2 mb-1.5 px-2 py-1.5 rounded-md text-[11px]" style={{ background: `${COLORS.rojo}0D` }}>
-                  <p style={{ color: COLORS.rojo }}><b>¿Quitar este servicio de la orden?</b> Sale de la lista de servicios por valorar y de las proformas. Queda anotado en la bitácora.</p>
+                  <p style={{ color: COLORS.rojo }}>
+                    <b>¿Quitar este servicio de la orden?</b>{" "}
+                    {yaDecidido
+                      ? `Ya está ${l.estado === "aprobada" ? "aprobado" : "en una proforma"}: al quitarlo deja de contar en el valor de la orden y en las proformas. Hazlo solo si es un duplicado o se canceló.`
+                      : "Sale de la lista de servicios por valorar y de las proformas."} Queda anotado en la bitácora.
+                  </p>
                   <div className="flex gap-3 mt-1 font-semibold">
                     <button type="button" style={{ color: COLORS.rojo }} onClick={() => { setQuitando(null); guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`); }}>Sí, quitar</button>
                     <button type="button" style={cSlate} onClick={() => setQuitando(null)}>No</button>
@@ -6090,26 +6096,36 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
     && item.estado === "programada";
   const stockSede = (data.stock || []).filter((x) => x.sedeId === item.sedeId);
 
-  // Si otro usuario modifica este mismo registro, el formulario se pone al día
-  // (solo cuando está cerrado, para no borrar lo que el técnico está escribiendo)
+  /* Si el registro cambia (otro usuario, o la misma persona con "Reprogramar",
+     "Avance"…), el formulario se pone al día. Con la tarjeta abierta solo se
+     actualiza lo que la persona no ha tocado: así un campo viejo (la fecha o el
+     estado de antes de reprogramar) no se vuelve a guardar por error. */
+  const formAnterior = useRef(null);
   useEffect(() => {
-    if (open) return;
-    setEstado(item.estado);
-    setResolucion(item.resolucion || "");
-    setTecnicoId(item.tecnicoId || "");
-    setDurValor(item.duracionValor ?? "");
-    setDurUnidad(item.duracionUnidad || "minutos");
-    setTxt(esServ ? item.trabajo || "" : esPrev ? item.tarea || "" : item.descripcion || "");
-    setDetalle(item.detalle || "");
-    setCriticidad(item.criticidad || "");
-    setSolicitanteId(item.solicitanteId || "");
-    setSedeId(item.sedeId || ""); setFaseId(item.faseId || ""); setActivoId(item.activoId || "");
-    setFecha((esServ ? item.fechaReporte : item.fecha) || ""); setHora((esServ ? item.horaReporte : item.hora) || "");
-    setFProg((esServ ? item.fecha : item.fechaProgramada) || "");
-    setFCompl(item.fechaCompletada || ""); setHCompl(item.horaCompletada || "");
-    setFIni(item.fechaInicio || ""); setHIni(item.horaInicio || "");
-    setProveedor(item.proveedor || ""); setPresu(item.presupuesto ?? "");
-    setPresuAp(item.presupuestoAprobado ?? ""); setCalif(item.calificacion || 0);
+    const nuevo = {
+      estado: item.estado, resolucion: item.resolucion || "", tecnicoId: item.tecnicoId || "",
+      durValor: item.duracionValor ?? "", durUnidad: item.duracionUnidad || "minutos",
+      txt: esServ ? item.trabajo || "" : esPrev ? item.tarea || "" : item.descripcion || "",
+      detalle: item.detalle || "", criticidad: item.criticidad || "", solicitanteId: item.solicitanteId || "",
+      sedeId: item.sedeId || "", faseId: item.faseId || "", activoId: item.activoId || "",
+      fecha: (esServ ? item.fechaReporte : item.fecha) || "", hora: (esServ ? item.horaReporte : item.hora) || "",
+      fProg: (esServ ? item.fecha : item.fechaProgramada) || "",
+      fCompl: item.fechaCompletada || "", hCompl: item.horaCompletada || "",
+      fIni: item.fechaInicio || "", hIni: item.horaInicio || "",
+      proveedor: item.proveedor || "", presu: item.presupuesto ?? "", presuAp: item.presupuestoAprobado ?? "", calif: item.calificacion || 0,
+    };
+    const poner = {
+      estado: setEstado, resolucion: setResolucion, tecnicoId: setTecnicoId, durValor: setDurValor, durUnidad: setDurUnidad,
+      txt: setTxt, detalle: setDetalle, criticidad: setCriticidad, solicitanteId: setSolicitanteId,
+      sedeId: setSedeId, faseId: setFaseId, activoId: setActivoId, fecha: setFecha, hora: setHora, fProg: setFProg,
+      fCompl: setFCompl, hCompl: setHCompl, fIni: setFIni, hIni: setHIni,
+      proveedor: setProveedor, presu: setPresu, presuAp: setPresuAp, calif: setCalif,
+    };
+    const previo = formAnterior.current;
+    Object.keys(nuevo).forEach((k) => {
+      poner[k]((v) => (!open || !previo || String(v ?? "") === String(previo[k] ?? "") ? nuevo[k] : v));
+    });
+    formAnterior.current = nuevo;
   }, [item, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [confirmarCierre, setConfirmarCierre] = useState(false);
@@ -8361,7 +8377,10 @@ function migrarServiciosAOrden(d, autor) {
       solicitanteId: s.solicitanteId || "", fecha: s.fechaReporte || s.createdAt || fmtDate(new Date()), hora: s.horaReporte || "",
       estado, tecnicoId: s.tecnicoId || "", fechaProgramada: s.fecha || "", fechaCompletada: s.fechaCompletada || "",
       observaciones: conRegistro(s.observaciones, [lineaRegistro(autor, `Orden creada al integrar el servicio ${s.codigo}`, "servicio")]),
-      foto: s.foto || "", fotos: s.fotos || [], fotoSolicitante: "", resolucion: s.resolucion || "",
+      // En un servicio que fue solicitud, "foto" es la imagen del solicitante y "fotos" la evidencia
+      foto: s.desdeSolicitud ? ((s.fotos || [])[0] || "") : (s.foto || ""), fotos: s.fotos || [],
+      fotoSolicitante: s.desdeSolicitud ? (s.foto || "") : "", fotosSolicitante: s.desdeSolicitud && s.foto ? [s.foto] : [],
+      resolucion: s.resolucion || "",
       materiales: [], materialesEstado: "", consumos: s.consumos || [], reprogramaciones: s.reprogramaciones || [], log: s.log || [],
       calificacion: s.calificacion || 0, comentarioCalif: s.comentarioCalif || "",
       serviciosReq: [lineaDesdeSrv(s)],
