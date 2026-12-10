@@ -3411,9 +3411,11 @@ function PedidosOrden({ item, acciones, supervisor }) {
   const pedidos = item.necesidades || [];
   if (!pedidos.length) return null;
   const abierto = (n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido;
-  /* El técnico corrige su planificación: anula lo que aún no se compró
+  /* El técnico corrige su planificación: quita lo que aún no se compró
      (pendiente) o no se usó de bodega (por usar). Lo comprado, solo el supervisor. */
   const puedeAnular = (n) => abierto(n) && (supervisor || ["pendiente", "por_usar"].includes(n.estado));
+  const consecuencia = (n) => (n.estado === "comprado" ? "Ya se compró: pasa a bodega."
+    : n.estado === "por_usar" ? "Deja de estar reservado en la bodega de la sede." : "Sale de Pendientes de compra.");
   const anular = async (n) => {
     setAnulando(null);
     const ahora = new Date();
@@ -3423,7 +3425,7 @@ function PedidosOrden({ item, acciones, supervisor }) {
       mapNecesidades: (x) => (x.id !== n.id ? x : ["pendiente", "por_usar"].includes(x.estado)
         ? { ...x, estado: "cancelado", noRequerido: true, fechaEstado: fmtDate(ahora), horaEstado: fmtHora(ahora), actualizadoPor: acciones.usuario?.id || "" }
         : { ...x, noRequerido: true }),
-      comentario: { texto: `Pedido anulado: ${textoNecesidad(n)}${n.estado === "comprado" ? " (ya comprado, pasa a bodega)" : ""}`, etiqueta: "correccion" },
+      comentario: { texto: `Material quitado: ${textoNecesidad(n)}${n.estado === "comprado" ? " (ya comprado, pasa a bodega)" : ""}`, etiqueta: "correccion" },
     });
   };
   return (
@@ -3431,24 +3433,54 @@ function PedidosOrden({ item, acciones, supervisor }) {
       {pedidos.map((n, k) => {
         const e = ESTADOS_NECESIDAD[n.estado] || ESTADOS_NECESIDAD.pendiente;
         return (
-          <div key={n.id} className="flex items-center gap-1.5 px-2 py-1 text-[11px]" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
-            <span className="flex-1 min-w-0 break-words" style={n.noRequerido || n.estado === "cancelado" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
-              <b>{n.nombre}</b> × {n.cantidad} {n.unidad || "u"}
-              <span className="text-[10px]" style={cSlate}> · {String(n.fecha || "").split("-").reverse().join("/")} {n.hora || ""}</span>
-            </span>
-            <Chip color={e.color}>{n.noRequerido && n.estado !== "cancelado" ? "Anulado · a bodega" : e.label}</Chip>
-            {puedeAnular(n) && (anulando === n.id ? (
-              <span className="flex items-center gap-1 shrink-0 text-[10px] font-semibold">
-                <button type="button" onClick={() => anular(n)} style={{ color: COLORS.rojo }}>Anular</button>
-                <button type="button" onClick={() => setAnulando(null)} style={cSlate}>No</button>
+          <div key={n.id} style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px]">
+              <span className="flex-1 min-w-0 break-words" style={n.noRequerido || n.estado === "cancelado" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
+                <b>{n.nombre}</b> × {n.cantidad} {n.unidad || "u"}
+                <span className="text-[10px]" style={cSlate}> · {String(n.fecha || "").split("-").reverse().join("/")} {n.hora || ""}</span>
               </span>
-            ) : (
-              <button type="button" onClick={() => setAnulando(n.id)} className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-white"
-                style={{ borderColor: COLORS.line, color: COLORS.slate }}>Anular</button>
-            ))}
+              <Chip color={e.color}>{n.noRequerido && n.estado !== "cancelado" ? "Quitado · a bodega" : e.label}</Chip>
+              {puedeAnular(n) && anulando !== n.id && (
+                <button type="button" onClick={() => setAnulando(n.id)} className="shrink-0 text-[10px] font-semibold" style={{ color: COLORS.rojo }}>Quitar</button>
+              )}
+            </div>
+            {anulando === n.id && (
+              <div className="mx-2 mb-1.5 px-2 py-1.5 rounded-md text-[11px]" style={{ background: `${COLORS.rojo}0D` }}>
+                <p style={{ color: COLORS.rojo }}><b>¿Quitar «{n.nombre}» de la orden?</b> {consecuencia(n)} Queda anotado en la bitácora.</p>
+                <div className="flex gap-3 mt-1 font-semibold">
+                  <button type="button" onClick={() => anular(n)} style={{ color: COLORS.rojo }}>Sí, quitar</button>
+                  <button type="button" onClick={() => setAnulando(null)} style={cSlate}>No</button>
+                </div>
+              </div>
+            )}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/* Materiales de la orden: siempre en la misma zona, igual que los servicios.
+   Se agregan desde Planificar o con la orden abierta; la orden no cambia de
+   estado (el estado y las observaciones van en la bitácora). */
+function MaterialesOrden({ item, data, acciones, supervisor }) {
+  const [agregando, setAgregando] = useState(false);
+  const cerrada = item.estado === "completada";
+  return (
+    <div className="space-y-1.5 text-left">
+      {(item.necesidades || []).length > 0
+        ? <PedidosOrden item={item} acciones={acciones} supervisor={supervisor} />
+        : <p className="text-[11px]" style={cSlate}>Sin materiales planificados.</p>}
+      {!cerrada && (agregando ? (
+        <div className="space-y-1.5">
+          <RegistrarAvance item={item} data={data} acciones={acciones} supervisor={supervisor} soloPlanificar
+            stock={(data.stock || []).filter((x) => x.sedeId === item.sedeId)} onFinalizada={() => setAgregando(false)} />
+          <button type="button" onClick={() => setAgregando(false)} className="text-[11px] font-semibold" style={cSlate}>Cancelar</button>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setAgregando(true)} className="text-[11px] font-semibold px-2.5 py-1.5 rounded-md border bg-white"
+          style={{ borderColor: COLORS.orange, color: COLORS.orange }}>+ Agregar material</button>
+      ))}
     </div>
   );
 }
@@ -3471,6 +3503,7 @@ const valorLineas = (o) => lineasDe(o).filter((l) => l.estado !== "rechazada").r
 
 function ServiciosOrden({ item, data, acciones, supervisor }) {
   const [agregando, setAgregando] = useState(false);
+  const [quitando, setQuitando] = useState(null);
   const vacio = { origen: "", tipo: TIPOS_SERVICIO[0], detalle: "", unidad: "servicio", cantidad: "1" };
   const [f, setF] = useState(vacio);
   const lineas = lineasDe(item);
@@ -3504,7 +3537,8 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
             const e = ESTADOS[estadoLinea(item, l)] || ESTADOS.por_valorar;
             const quitable = ESTADOS_LINEA_EDITABLES.includes(l.estado);
             return (
-              <div key={l.id} className="flex items-start gap-1.5 px-2 py-1.5 text-[11px]" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+              <div key={l.id} style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+              <div className="flex items-start gap-1.5 px-2 py-1.5 text-[11px]">
                 <span className="flex-1 min-w-0 break-words" style={l.estado === "rechazada" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
                   <b>{l.tipo}</b> · {l.detalle}
                   <span className="text-[10px]" style={cSlate}> · {l.cantidad} {l.unidad}{l.proveedor ? ` · ${l.proveedor}` : ""}{l.migradoDe ? ` · de ${l.migradoDe}` : ""}</span>
@@ -3512,10 +3546,19 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
                   {l.estado === "rechazada" && l.motivoRechazo && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {l.motivoRechazo}</span>}
                 </span>
                 <Chip color={e.color}>{e.label}</Chip>
-                {quitable && (
-                  <button type="button" className="text-[10px] font-semibold shrink-0" style={{ color: COLORS.rojo }}
-                    onClick={() => guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`)}>Quitar</button>
+                {quitable && quitando !== l.id && (
+                  <button type="button" className="text-[10px] font-semibold shrink-0" style={{ color: COLORS.rojo }} onClick={() => setQuitando(l.id)}>Quitar</button>
                 )}
+              </div>
+              {quitando === l.id && (
+                <div className="mx-2 mb-1.5 px-2 py-1.5 rounded-md text-[11px]" style={{ background: `${COLORS.rojo}0D` }}>
+                  <p style={{ color: COLORS.rojo }}><b>¿Quitar este servicio de la orden?</b> Sale de la lista de servicios por valorar y de las proformas. Queda anotado en la bitácora.</p>
+                  <div className="flex gap-3 mt-1 font-semibold">
+                    <button type="button" style={{ color: COLORS.rojo }} onClick={() => { setQuitando(null); guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`); }}>Sí, quitar</button>
+                    <button type="button" style={cSlate} onClick={() => setQuitando(null)}>No</button>
+                  </div>
+                </div>
+              )}
               </div>
             );
           })}
@@ -3545,9 +3588,6 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
         <button type="button" onClick={() => setAgregando(true)} className="text-[11px] font-semibold px-2.5 py-1.5 rounded-md border bg-white"
           style={{ borderColor: TIPO_SERVICIO_COLOR, color: TIPO_SERVICIO_COLOR }}>+ Agregar servicio</button>
       )}
-      <p className="text-[10px]" style={cSlate}>
-        Puedes agregar uno o varios. Si no está en el tarifario queda por valorar: el supervisor le pone el valor en el módulo Servicios.
-      </p>
     </div>
   );
 }
@@ -5431,7 +5471,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const porIniciar = item.estado === "programada" && !soloPlanificar;
   const enCurso = ["en_proceso", "espera"].includes(item.estado);
   const tipos = soloPlanificar ? ["material"] : [
-    ...(enCurso ? ["avance", "continua", "material", "espera", "finalizada"] : []),
+    ...(enCurso ? ["avance", "continua", "espera", "finalizada"] : []),
     ...(supervisor ? ["correccion"] : []),
   ];
   const corrige = supervisor;
@@ -5485,7 +5525,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     return (
       <div className="rounded-md p-2.5 space-y-2" style={{ background: `${COLORS.orange}0D`, border: `1px solid ${COLORS.orange}33` }}>
         <p className="text-[11px]" style={cSlate}>
-          Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás registrar avances, material, esperas o finalizarla.
+          Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás registrar avances, esperas o finalizarla; el material y los servicios se agregan en sus propias secciones.
         </p>
         <MomentoReal valor={momIni} onChange={setMomIni} desde={reporte} />
         <button type="button" onClick={iniciar} disabled={enviando || !momIniOk}
@@ -5756,8 +5796,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
   return (
     <div className="rounded-md p-2.5 space-y-2" style={{ background: `${COLORS.orange}0D`, border: `1px solid ${COLORS.orange}33` }}>
-      <p className="text-[11px] font-semibold uppercase tracking-wide" style={cChar}>Registrar en la bitácora</p>
-      <div className="flex gap-1 flex-wrap">{tipos.map(boton)}</div>
+      <p className="text-[11px] font-semibold uppercase tracking-wide" style={cChar}>{soloPlanificar ? "Agregar material a la orden" : "Registrar en la bitácora"}</p>
+      {!soloPlanificar && <div className="flex gap-1 flex-wrap">{tipos.map(boton)}</div>}
 
       {tipo === "material" && (
         <>
@@ -6474,24 +6514,37 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             </select>
           </Field>}
 
-          {(item.necesidades || []).length > 0 && (
-            <Field label="Material pedido" hint={esSupervisor ? "Para quitar un pedido que sobra, anúlalo aquí: borrar la línea de la bitácora no lo anula."
-              : "Puedes anular lo que aún no se compró o no se usó de bodega; para cambiar una cantidad, anula y vuelve a planificar."}>
-              <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
-            </Field>
-          )}
-          {(item.tipo === "correctivo" || item.tipo === "preventivo") && (
-            <Field label="Servicios externos" hint="Planifica el servicio dentro de esta orden: no se abre otra. Pasan a la lista de servicios para la proforma.">
+          {/* La orden se lee de arriba abajo: materiales, servicios, fotos y, al final, la bitácora (observaciones y estado) */}
+          <Field label="Materiales" hint="Se agregan aquí o desde Planificar. Para cambiar una cantidad, quita el material y vuelve a agregarlo.">
+            {esServ
+              ? <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
+              : <MaterialesOrden item={item} data={data} acciones={acciones} supervisor={esSupervisor} />}
+          </Field>
+          {/* Consumo de bodega aplica a los tres tipos: cualquier actividad
+              puede gastar material que ya existe en la bodega de su sede.
+              Antes estaba limitado a preventivas, así que en correctivos y
+              servicios solo aparecía la opción de material nuevo. */}
+          {/* En modo corrección el supervisor también corrige el consumo de una
+              orden finalizada: ajusta la bodega y el costo sin reabrir la orden,
+              así no se vuelve a sellar el cierre ni cambian las fechas. */}
+          <ConsumoStock item={item} stockSede={stockSede}
+            onRegistrar={registrarConsumo} onQuitar={quitarConsumo}
+            readOnly={item.estado === "completada" && !corrige} soloLista={!corrige} />
+          {(esPrev || esCorr) && (
+            <Field label="Servicios externos" hint="Se agregan igual que un material, dentro de esta orden. Si no están en el tarifario, el supervisor los valora en el módulo Servicios.">
               <ServiciosOrden item={item} data={data} acciones={acciones} supervisor={esSupervisor} />
             </Field>
           )}
-          <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : undefined}>
+          <FotosEvidencia fotos={fotosSolicitudDe(item)} readOnly={!corrige} label="Fotos del solicitante" carpeta="solicitudes"
+            onChange={(fotos) => acciones.updateActividad(item, patchFotosSolicitud(fotos), { sinRegistro: true })} />
+          <FotosEvidencia fotos={fotosDe(item)} onChange={(fotos) => acciones.updateActividad(item, patchFotos(item, fotos))}
+            carpeta={esPrev ? "ordenes" : esServ ? "servicios" : "solicitudes"} />
+          <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : "Observaciones y estado de la orden."}>
             <RegistroOrden texto={item.observaciones}
               onEditar={corrige ? (t) => acciones.updateActividad(item, { observaciones: t }, { sinRegistro: true }) : undefined} />
           </Field>
           <RegistrarAvance item={item} data={data} acciones={acciones} stock={stockSede} supervisor={esSupervisor}
             onFinalizada={() => { if (onCompletada) onCompletada(); else setOpen(false); }} />
-
           {/* La resolución sale del comentario de "Finalizar". El supervisor la
               ve y la puede corregir; también conserva las escritas antes. */}
           {corrige && !esPrev && (
@@ -6504,20 +6557,6 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             <Field label={esServ ? "Novedades del servicio" : "Resolución"}><ReadOnly>{item.resolucion}</ReadOnly></Field>
           )}
 
-          <FotosEvidencia fotos={fotosSolicitudDe(item)} readOnly={!corrige} label="Fotos del solicitante" carpeta="solicitudes"
-            onChange={(fotos) => acciones.updateActividad(item, patchFotosSolicitud(fotos), { sinRegistro: true })} />
-          <FotosEvidencia fotos={fotosDe(item)} onChange={(fotos) => acciones.updateActividad(item, patchFotos(item, fotos))}
-            carpeta={esPrev ? "ordenes" : esServ ? "servicios" : "solicitudes"} />
-          {/* Consumo de bodega aplica a los tres tipos: cualquier actividad
-              puede gastar material que ya existe en la bodega de su sede.
-              Antes estaba limitado a preventivas, así que en correctivos y
-              servicios solo aparecía la opción de material nuevo. */}
-          {/* En modo corrección el supervisor también corrige el consumo de una
-              orden finalizada: ajusta la bodega y el costo sin reabrir la orden,
-              así no se vuelve a sellar el cierre ni cambian las fechas. */}
-          <ConsumoStock item={item} stockSede={stockSede}
-            onRegistrar={registrarConsumo} onQuitar={quitarConsumo}
-            readOnly={item.estado === "completada" && !corrige} soloLista={!corrige} />
 
           {esServ && (
             <div className="rounded-md p-2.5 flex items-center justify-between gap-2" style={{ background: COLORS.cream }}>
@@ -8759,20 +8798,15 @@ function ModalPlanificar({ data, acciones, solicitudId, supervisor, onClose }) {
       <div className="space-y-3 text-left">
         <p className="text-xs" style={cChar}>{sol.descripcion}</p>
         <p className="text-[11px]" style={cSlate}>
-          Materiales para esta orden antes de programarla. Lo disponible en la bodega de la sede queda planificado
-          (se descuenta al finalizar); lo que falta pasa a Pendientes de compra. La orden no cambia de estado.
+          Lo que esta orden necesita antes de programarla. Es la misma zona de la orden abierta, y la orden no cambia de estado ni de fecha.
         </p>
-        {(sol.necesidades || []).length > 0 && (
-          <Field label="Ya planificado o pedido">
-            <PedidosOrden item={item} acciones={acciones} supervisor={supervisor} />
-          </Field>
-        )}
-        <RegistrarAvance item={item} data={data} acciones={acciones} supervisor={supervisor} soloPlanificar
-          stock={(data.stock || []).filter((x) => x.sedeId === sol.sedeId)}
-          onFinalizada={onClose} />
+        <Field label="Materiales">
+          <MaterialesOrden item={item} data={data} acciones={acciones} supervisor={supervisor} />
+        </Field>
         <Field label="Servicios externos">
           <ServiciosOrden item={item} data={data} acciones={acciones} supervisor={supervisor} />
         </Field>
+        <button type="button" onClick={onClose} className="w-full py-2 rounded-md text-xs font-semibold border bg-white" style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Listo</button>
       </div>
     </Modal>
   );
