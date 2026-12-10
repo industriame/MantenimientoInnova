@@ -3460,6 +3460,9 @@ function PedidosOrden({ item, acciones, supervisor }) {
    proforma → en proforma → aprobada → ejecutada (o rechazada). */
 const TIPOS_SERVICIO = ["Obra Civil", "Eléctrico/Electrónico", "Cerrajería", "Generadores", "HVAC", "Limpieza Especial", "Vidriería", "Especialidades"];
 const lineasDe = (o) => o?.serviciosReq || [];
+/* Estado de una línea: "Ejecutado" no se marca a mano, lo da la orden al completarse (realizada). */
+const estadoLinea = (o, l) => (l.estado === "ejecutado" || (l.estado === "aprobada" && o?.estado === "completada") ? "ejecutado" : l.estado);
+const ORDEN_ESTADO_LINEA = ["por_valorar", "por_proformar", "en_proforma", "aprobada", "ejecutado", "rechazada"];
 const totalLinea = (l) => (l.costo === null || l.costo === undefined || l.costo === "" ? 0 : (Number(l.cantidad) || 1) * (Number(l.costo) || 0));
 const ESTADOS_LINEA_EDITABLES = ["por_valorar", "por_proformar", "rechazada"];
 const TIPO_SERVICIO_COLOR = "#3B6EA5";
@@ -3498,7 +3501,7 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
       {lineas.length > 0 && (
         <div className="border rounded-md bg-white" style={{ borderColor: COLORS.line }}>
           {lineas.map((l, k) => {
-            const e = ESTADOS[l.estado] || ESTADOS.por_valorar;
+            const e = ESTADOS[estadoLinea(item, l)] || ESTADOS.por_valorar;
             const quitable = ESTADOS_LINEA_EDITABLES.includes(l.estado);
             return (
               <div key={l.id} className="flex items-start gap-1.5 px-2 py-1.5 text-[11px]" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
@@ -8414,33 +8417,72 @@ function FilaServicioEditable({ r, onGuardar, onCancelar, textoBoton, conTarifar
   );
 }
 
-/* Servicios: módulo del supervisor, al estilo de Bodega.
-   · Por valorar: servicios que se agregaron a una orden sin precio (como Pendientes de compra).
-   · Proformas: lo valorado, agrupado por sede; se emite la proforma y se aprueba o rechaza.
+/* Servicios: módulo del supervisor, al estilo de Bodega y con la misma forma de tabla que Actividades.
+   · Por valorar: servicios agregados a una orden sin precio (como Pendientes de compra).
+   · Proformas: lo valorado, con su proforma por sede y su aprobación. Ejecutado lo marca la orden al completarse.
    · Tarifario: servicios conocidos con su unidad y costo de referencia (sin stock). */
 function VistaServicios({ data, persist, user }) {
+  const acciones = useAcciones(data, persist, user);
   const [sub, setSub] = useState("valorar");
-  const [fEstado, setFEstado] = useState("abiertos");
+  const [sedesSel, setSedesSel] = useState([]);
+  const [estSel, setEstSel] = useState([]);
+  const [f, setF] = useState({ orden: [], sede: [], tipo: [], texto: "", estado: [] });
+  const setFiltro = (p) => setF((x) => ({ ...x, ...p }));
+  const [orden, setOrden] = useState({ col: "sede", asc: true });
   const [sel, setSel] = useState([]);
   const [editando, setEditando] = useState(null);
+  const [abrir, setAbrir] = useState(null);
   const [rechazo, setRechazo] = useState(null);
   const [progPdf, setProgPdf] = useState("");
   const [confirmaMigrar, setConfirmaMigrar] = useState(false);
   const [nuevoTar, setNuevoTar] = useState({ tipo: TIPOS_SERVICIO[0], desc: "", unidad: "servicio", costo: "" });
   const autor = user?.nombre;
-  const todas = todasLasLineas(data).map((r) => ({ ...r, dataSedes: data.sedes }));
-  const porValorar = todas.filter((r) => r.l.estado === "por_valorar");
-  const enProforma = todas.filter((r) => r.l.estado !== "por_valorar");
-  const visibles = enProforma.filter((r) => fEstado === "todos" || (fEstado === "abiertos" ? ["por_proformar", "en_proforma", "aprobada"].includes(r.l.estado) : r.l.estado === fEstado));
-  const porSede = new Map();
-  visibles.forEach((r) => porSede.set(r.sedeId, [...(porSede.get(r.sedeId) || []), r]));
-  const sedesOrden = [...porSede.keys()].sort((a, b) => sedeNombre(data.sedes, a).localeCompare(sedeNombre(data.sedes, b), "es"));
+  const todas = todasLasLineas(data).map((r) => ({ ...r, est: estadoLinea(r.o, r.l), total: totalLinea(r.l), dataSedes: data.sedes }));
+  const nValorar = todas.filter((r) => r.est === "por_valorar").length;
+  const nProforma = todas.filter((r) => ["por_proformar", "en_proforma"].includes(r.est)).length;
+  const delTab = todas.filter((r) => (sub === "valorar" ? r.est === "por_valorar" : r.est !== "por_valorar"));
+  const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
+  const pasaSedes = (r) => !sedesSel.length || sedesSel.includes(r.sedeId);
+  const pasaEst = (r) => !estSel.length || estSel.includes(r.est);
+  const resumen = (xs) => ({ n: xs.length, valor: xs.reduce((a, r) => a + r.total, 0) });
+
+  // Filtros de encabezado (como en Actividades)
+  const valorCol = { orden: (r) => r.o.codigo || "—", sede: (r) => r.sedeId, tipo: (r) => r.l.tipo, estado: (r) => r.est };
+  const etiquetaCol = { sede: (k) => sedeNombre(data.sedes, k), estado: (k) => ESTADOS[k]?.label || k };
+  const base = delTab.filter(pasaSedes).filter(pasaEst);
+  const opcionesDe = (col) => {
+    const cuenta = new Map();
+    base.forEach((r) => { const k = valorCol[col](r); cuenta.set(k, (cuenta.get(k) || 0) + 1); });
+    return [...cuenta].map(([k, n]) => ({ k, n, label: etiquetaCol[col] ? etiquetaCol[col](k) : String(k) }))
+      .sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true }));
+  };
+  const txt = f.texto.trim().toLowerCase();
+  const claves = {
+    orden: (r) => r.o.codigo || "", sede: (r) => sedeNombre(data.sedes, r.sedeId), tipo: (r) => r.l.tipo, titulo: (r) => r.l.detalle.toLowerCase(),
+    cant: (r) => Number(r.l.cantidad) || 0, costo: (r) => Number(r.l.costo) || 0, total: (r) => r.total, estado: (r) => ORDEN_ESTADO_LINEA.indexOf(r.est),
+  };
+  const visibles = base
+    .filter((r) => ["orden", "sede", "tipo", "estado"].every((c) => !f[c].length || f[c].includes(valorCol[c](r)))
+      && (!txt || `${r.l.detalle} ${r.l.proveedor || ""} ${r.o.descripcion || r.o.tarea || ""}`.toLowerCase().includes(txt)))
+    .sort((a, b) => {
+      const k = claves[orden.col]; const va = k(a); const vb = k(b);
+      const x = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), "es", { numeric: true });
+      return orden.asc ? x : -x;
+    });
+  const totalVisible = visibles.reduce((a, r) => a + r.total, 0);
+
   const marcadas = todas.filter((r) => sel.includes(r.key));
-  const enEstado = (xs, ...e) => xs.filter((r) => e.includes(r.l.estado));
-  const totalSel = marcadas.reduce((a, r) => a + totalLinea(r.l), 0);
+  const enEstado = (xs, ...e) => xs.filter((r) => e.includes(r.est));
+  const totalSel = marcadas.reduce((a, r) => a + r.total, 0);
   const cambiar = (refs, fn, nota) => persist((d) => aplicarLineas(d, refs, fn, nota, autor));
+  // Cambia campos de una línea: el valor la pasa de "por valorar" a "valorado" y viceversa
+  const guardarCampos = (r, p, nota) => {
+    const nueva = { ...r.l, ...p };
+    const estado = ["por_valorar", "por_proformar"].includes(r.l.estado) ? (Number(nueva.costo) > 0 ? "por_proformar" : "por_valorar") : r.l.estado;
+    cambiar([r.ref], () => ({ ...nueva, estado }), nota || (r.l.estado === "por_valorar" && estado === "por_proformar" ? `Servicio ${nueva.tipo} valorado en ${money(totalLinea(nueva))}` : `Servicio ${nueva.tipo} actualizado`));
+  };
   const guardarLinea = (r, nueva, alTarifario) => {
-    cambiar([r.ref], () => nueva, nueva.estado === "por_proformar" && r.l.estado === "por_valorar" ? `Servicio ${nueva.tipo} valorado en ${money(totalLinea(nueva))}` : `Servicio ${nueva.tipo} actualizado`);
+    guardarCampos(r, nueva);
     if (alTarifario && Number(nueva.costo) > 0) persist((d) => ({ ...d, catalogoServicios: [...(d.catalogoServicios || []), { id: uid("tar"), tipo: nueva.tipo, desc: nueva.detalle, unidad: nueva.unidad, costo: Number(nueva.costo) }] }));
     setEditando(null);
   };
@@ -8452,13 +8494,13 @@ function VistaServicios({ data, persist, user }) {
     URL.revokeObjectURL(url);
   };
   const proforma = async () => {
-    const xs = marcadas.filter((r) => totalLinea(r.l) > 0);
+    const xs = marcadas.filter((r) => r.total > 0);
     if (!xs.length) return;
     setProgPdf("Preparando…");
     try {
       descargar(await generarPDF(construirProformaSedesHTML(xs, data), { onProgreso: setProgPdf }), `proforma-servicios-${fmtDate(new Date())}.pdf`);
       const listas = enEstado(xs, "por_proformar");
-      if (listas.length) cambiar(listas.map((r) => r.ref), (l) => ({ ...l, estado: "en_proforma", proformaEn: fmtDate(new Date()) }), `Servicio enviado en proforma`);
+      if (listas.length) cambiar(listas.map((r) => r.ref), (l) => ({ ...l, estado: "en_proforma", proformaEn: fmtDate(new Date()) }), "Servicio enviado en proforma");
     } catch (e) { console.error("[proforma]", e); } finally { setProgPdf(""); }
   };
   const decidibles = enEstado(marcadas, "por_proformar", "en_proforma");
@@ -8468,21 +8510,43 @@ function VistaServicios({ data, persist, user }) {
     cambiar(decidibles.map((r) => r.ref), (l) => ({ ...l, estado: "rechazada", motivoRechazo: motivo, decididoEn: fmtDate(new Date()) }), `Servicio rechazado: ${motivo}. La orden sigue abierta para replantearlo`);
     setSel([]); setRechazo(null);
   };
-  const ejecutar = () => { cambiar(enEstado(marcadas, "aprobada").map((r) => r.ref), (l) => ({ ...l, estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) }), "Servicio ejecutado"); setSel([]); };
   const replantear = () => { cambiar(enEstado(marcadas, "rechazada").map((r) => r.ref), (l) => ({ ...l, estado: l.costo > 0 ? "por_proformar" : "por_valorar", motivoRechazo: "" }), "Servicio replanteado"); setSel([]); };
-  const alternar = (k) => setSel((x) => (x.includes(k) ? x.filter((y) => y !== k) : [...x, k]));
   const btn = "text-[11px] font-semibold px-2.5 py-1.5 rounded-md text-white disabled:opacity-40";
   const candidatos = candidatosMigracion(data);
   const tarifario = data.catalogoServicios || [];
   const setTar = (id, p) => persist((d) => ({ ...d, catalogoServicios: (d.catalogoServicios || []).map((c) => (c.id === id ? { ...c, ...p } : c)) }));
-  const th = "px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
+  const th = "px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
   const caja = "border rounded px-1.5 py-1 text-[11px] bg-white";
+  const accion = (texto, color, onClick) => <button type="button" onClick={onClick} className="text-[11px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>;
+  const cab = (col, label, filtro, extra = "") => (
+    <th className={`${th} ${extra}`} style={cSlate}>
+      <span className="inline-flex items-center gap-1">
+        <button type="button" onClick={() => setOrden((o) => ({ col, asc: o.col === col ? !o.asc : true }))} className="uppercase" style={orden.col === col ? cChar : cSlate}>
+          {label}{orden.col === col ? (orden.asc ? " ▲" : " ▼") : ""}
+        </button>
+        {filtro}
+      </span>
+    </th>
+  );
+  const filtroLista = (col, titulo) => <FiltroColumna titulo={titulo} opciones={opcionesDe(col)} valor={f[col]} onChange={(v) => setFiltro({ [col]: v })} />;
+  const tarjeta = ({ clave, activa, color, titulo, n, valor, onClick }) => (
+    <button key={clave} type="button" onClick={onClick} aria-pressed={activa} className="text-left rounded-md px-2 py-1 border"
+      style={{ background: activa ? `${color}14` : "white", borderColor: activa ? color : COLORS.line, borderLeft: `3px solid ${color}` }}>
+      <p className="text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap" style={{ color: activa ? color : COLORS.slate }}>{titulo}</p>
+      <p className="text-xs font-bold whitespace-nowrap" style={cChar}>{money(valor)}<span className="ml-1 text-[9px] font-normal" style={cSlate}>· {n}</span></p>
+    </button>
+  );
+  const grupoCls = "flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r";
   const op = (id, label, n) => (
-    <button key={id} type="button" onClick={() => setSub(id)} className="px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5"
+    <button key={id} type="button" onClick={() => { setSub(id); setSel([]); setEditando(null); setEstSel([]); setF({ orden: [], sede: [], tipo: [], texto: "", estado: [] }); }} className="px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5"
       style={{ background: sub === id ? COLORS.charcoal : "white", color: sub === id ? "white" : COLORS.slate, border: `1px solid ${sub === id ? COLORS.charcoal : COLORS.line}` }}>
       {label}{n > 0 && <span className="min-w-4 h-4 px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center" style={{ background: COLORS.orange }}>{n}</span>}
     </button>
   );
+  const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
+  const conChk = sub === "proformas";
+  const nCols = conChk ? 10 : 9;
+  const inputCelda = "border rounded px-1.5 py-0.5 text-[11px] bg-white text-right";
   return (
     <div className="mt-4 space-y-3">
       <p className="text-xs" style={cSlate}>
@@ -8504,97 +8568,121 @@ function VistaServicios({ data, persist, user }) {
         </div>
       )}
       <div className="flex gap-1.5 flex-wrap">
-        {op("valorar", "Por valorar", porValorar.length)}
-        {op("proformas", "Proformas", enEstado(todas, "por_proformar", "en_proforma").length)}
+        {op("valorar", "Por valorar", nValorar)}
+        {op("proformas", "Proformas", nProforma)}
         {op("tarifario", "Tarifario", 0)}
       </div>
 
-      {sub === "valorar" && (
-        <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-          <table className="w-full text-xs text-left" style={{ minWidth: 700 }}>
-            <thead><tr style={{ background: COLORS.cream }}>
-              <th className={th} style={cSlate}>Orden</th><th className={th} style={cSlate}>Servicio</th><th className={th} style={cSlate}>Cantidad</th><th className={th} style={cSlate}>Pedido</th><th className={th} />
-            </tr></thead>
-            <tbody>
-              {porValorar.length === 0 && <tr><td colSpan={5} className="px-2 py-4 text-center" style={cSlate}>No hay servicios por valorar.</td></tr>}
-              {porValorar.map((r) => (editando === r.key ? (
-                <FilaServicioEditable key={r.key} r={r} colSpan={5} textoBoton="Valorar" conTarifario onGuardar={(n, t) => guardarLinea(r, n, t)} onCancelar={() => setEditando(null)} />
-              ) : (
-                <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}` }}>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={cChar}><b>{r.o.codigo}</b><span className="block text-[10px]" style={cSlate}>{sedeNombre(data.sedes, r.sedeId)}</span></td>
-                  <td className="px-2 py-1.5" style={cChar}><b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b> · {r.l.detalle}</td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={cChar}>{r.l.cantidad} {r.l.unidad}</td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{r.l.creadoEn || "—"}</td>
-                  <td className="px-2 py-1.5 text-right"><button type="button" onClick={() => setEditando(r.key)} className="text-[11px] font-semibold" style={cOrange}>Valorar</button></td>
-                </tr>
-              )))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {sub === "proformas" && (
+      {sub !== "tarifario" && (
         <>
-          <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
-            <span className="text-xs mr-auto" style={cChar}>
-              {marcadas.length ? <>{marcadas.length} marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca los servicios (por sede) para la proforma, aprobar o rechazar."}
-            </span>
-            <select value={fEstado} onChange={(e) => setFEstado(e.target.value)} className={caja} style={inputStyle}>
-              <option value="abiertos">Valorados, en proforma y aprobados</option>
-              <option value="todos">Todos</option>
-              {["por_proformar", "en_proforma", "aprobada", "rechazada", "ejecutado"].map((e) => <option key={e} value={e}>{ESTADOS[e].label}</option>)}
-            </select>
-            <button disabled={!marcadas.some((r) => totalLinea(r.l) > 0) || !!progPdf} onClick={proforma} className={btn} style={{ background: COLORS.charcoal }}>{progPdf || "Proforma PDF"}</button>
-            <button disabled={!decidibles.length} onClick={aprobar} className={btn} style={{ background: COLORS.verde }}>Aprobar{decidibles.length ? ` (${decidibles.length})` : ""}</button>
-            <button disabled={!decidibles.length} onClick={() => setRechazo("")} className={btn} style={{ background: COLORS.rojo }}>Rechazar{decidibles.length ? ` (${decidibles.length})` : ""}</button>
-            <button disabled={!enEstado(marcadas, "aprobada").length} onClick={ejecutar} className={btn} style={{ background: COLORS.verde }}>Ejecutado</button>
-            <button disabled={!enEstado(marcadas, "rechazada").length} onClick={replantear} className={btn} style={{ background: COLORS.orange }}>Replantear</button>
-          </div>
-          {rechazo !== null && (
-            <div className="flex gap-1.5 items-center rounded-md p-2" style={{ background: `${COLORS.rojo}0D` }}>
-              <input autoFocus value={rechazo} onChange={(e) => setRechazo(e.target.value)} placeholder="Motivo del rechazo" className="flex-1 min-w-0 border rounded-md px-2 py-1.5 text-xs bg-white" style={inputStyle} />
-              <button onClick={() => setRechazo(null)} className="text-[11px] font-semibold px-2" style={cSlate}>Cancelar</button>
-              <button disabled={!rechazo.trim()} onClick={rechazar} className={btn} style={{ background: COLORS.rojo }}>Confirmar rechazo</button>
+          {/* Tarjetas: sede | estado (en Proformas) */}
+          <div className="flex flex-wrap gap-y-2 items-stretch">
+            <div className={sub === "proformas" ? grupoCls : "flex gap-1.5 flex-wrap items-stretch"} style={bLine}>
+              {data.sedes.map((s) => {
+                const r = resumen(delTab.filter((x) => x.sedeId === s.id).filter(pasaEst));
+                return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor, onClick: () => alternar(sedesSel, setSedesSel, s.id) });
+              })}
             </div>
-          )}
-          {sedesOrden.length === 0 && <div className="border rounded-md bg-white px-3 py-5 text-xs text-center" style={{ ...bLine, ...cSlate }}>Nada con este estado. Los servicios aparecen aquí cuando se valoran.</div>}
-          {sedesOrden.map((sid) => {
-            const xs = porSede.get(sid);
-            const todosSede = xs.every((r) => sel.includes(r.key));
-            return (
-              <div key={sid} className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-                <table className="w-full text-xs text-left" style={{ minWidth: 760 }}>
-                  <thead>
-                    <tr style={{ background: COLORS.cream }}>
-                      <th className="px-2 py-1.5 w-8"><input type="checkbox" checked={todosSede} title="Marcar toda la sede"
-                        onChange={() => setSel((x) => (todosSede ? x.filter((k) => !xs.some((r) => r.key === k)) : [...new Set([...x, ...xs.map((r) => r.key)])]))} /></th>
-                      <th colSpan={5} className="px-2 py-1.5 text-xs font-bold" style={cChar}>{sedeNombre(data.sedes, sid)} <span className="font-normal" style={cSlate}>· {xs.length} servicio(s)</span></th>
-                      <th className="px-2 py-1.5 text-right text-xs font-bold whitespace-nowrap" style={cOrange}>{money(xs.reduce((a, r) => a + totalLinea(r.l), 0))}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {xs.map((r) => (editando === r.key ? (
-                      <FilaServicioEditable key={r.key} r={r} colSpan={7} textoBoton="Guardar" conTarifario onGuardar={(n, t) => guardarLinea(r, n, t)} onCancelar={() => setEditando(null)} />
-                    ) : (
-                      <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) ? `${COLORS.orange}0D` : "white" }}>
-                        <td className="px-2 py-1.5"><input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(r.key)} /></td>
-                        <td className="px-2 py-1.5 whitespace-nowrap font-bold" style={cChar}>{r.o.codigo}</td>
-                        <td className="px-2 py-1.5" style={cChar}>
-                          <b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b> · {r.l.detalle}
-                          {r.l.proveedor && <span className="block text-[10px]" style={cSlate}>Proveedor: {r.l.proveedor}</span>}
-                          {r.l.estado === "rechazada" && r.l.motivoRechazo && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {r.l.motivoRechazo}</span>}
-                        </td>
-                        <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{r.l.cantidad} {r.l.unidad} × {money(r.l.costo || 0)}</td>
-                        <td className="px-2 py-1.5"><Chip color={(ESTADOS[r.l.estado] || ESTADOS.por_valorar).color}>{(ESTADOS[r.l.estado] || ESTADOS.por_valorar).label}</Chip></td>
-                        <td className="px-2 py-1.5 text-right">{["por_proformar", "rechazada"].includes(r.l.estado) && <button type="button" onClick={() => setEditando(r.key)} className="text-[11px] font-semibold" style={cSlate}>Editar</button>}</td>
-                        <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalLinea(r.l))}</td>
-                      </tr>
-                    )))}
-                  </tbody>
-                </table>
+            {sub === "proformas" && (
+              <div className="flex gap-1.5 flex-wrap items-stretch">
+                {["por_proformar", "en_proforma", "aprobada", "rechazada", "ejecutado"].map((e) => {
+                  const r = resumen(delTab.filter((x) => x.est === e).filter(pasaSedes));
+                  return tarjeta({ clave: e, activa: estSel.includes(e), color: ESTADOS[e].color, titulo: ESTADOS[e].label, n: r.n, valor: r.valor, onClick: () => alternar(estSel, setEstSel, e) });
+                })}
               </div>
-            );
-          })}
+            )}
+          </div>
+
+          {sub === "proformas" && (
+            <>
+              <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
+                <span className="text-xs mr-auto" style={cChar}>
+                  {marcadas.length ? <>{marcadas.length} marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca los servicios para la proforma (sale una sección por sede), aprobar o rechazar."}
+                </span>
+                <button disabled={!marcadas.some((r) => r.total > 0) || !!progPdf} onClick={proforma} className={btn} style={{ background: COLORS.charcoal }}>{progPdf || "Proforma PDF"}</button>
+                <button disabled={!decidibles.length} onClick={aprobar} className={btn} style={{ background: COLORS.verde }}>Aprobar{decidibles.length ? ` (${decidibles.length})` : ""}</button>
+                <button disabled={!decidibles.length} onClick={() => setRechazo("")} className={btn} style={{ background: COLORS.rojo }}>Rechazar{decidibles.length ? ` (${decidibles.length})` : ""}</button>
+                <button disabled={!enEstado(marcadas, "rechazada").length} onClick={replantear} className={btn} style={{ background: COLORS.orange }}>Replantear</button>
+              </div>
+              {rechazo !== null && (
+                <div className="flex gap-1.5 items-center rounded-md p-2" style={{ background: `${COLORS.rojo}0D` }}>
+                  <input autoFocus value={rechazo} onChange={(e) => setRechazo(e.target.value)} placeholder="Motivo del rechazo" className="flex-1 min-w-0 border rounded-md px-2 py-1.5 text-xs bg-white" style={inputStyle} />
+                  <button onClick={() => setRechazo(null)} className="text-[11px] font-semibold px-2" style={cSlate}>Cancelar</button>
+                  <button disabled={!rechazo.trim()} onClick={rechazar} className={btn} style={{ background: COLORS.rojo }}>Confirmar rechazo</button>
+                </div>
+              )}
+            </>
+          )}
+
+          <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
+            <table className="w-full text-xs text-left" style={{ minWidth: conChk ? 1040 : 960 }}>
+              <thead>
+                <tr style={{ background: COLORS.cream }}>
+                  {conChk && (
+                    <th className={th}><input type="checkbox" title="Marcar lo filtrado" checked={visibles.length > 0 && visibles.every((r) => sel.includes(r.key))}
+                      onChange={() => setSel((x) => (visibles.every((r) => x.includes(r.key)) ? x.filter((k) => !visibles.some((r) => r.key === k)) : [...new Set([...x, ...visibles.map((r) => r.key)])]))} /></th>
+                  )}
+                  {cab("orden", "Orden", filtroLista("orden", "Orden"))}
+                  {cab("sede", "Sede", filtroLista("sede", "Sede"))}
+                  {cab("tipo", "Tipo", filtroLista("tipo", "Tipo de servicio"))}
+                  {cab("titulo", "Detalle", <FiltroColumna tipo="texto" titulo="Detalle" valor={f.texto} onChange={(v) => setFiltro({ texto: v })} />)}
+                  {cab("cant", "Cantidad")}
+                  {cab("costo", "Costo unit.", null, "text-right")}
+                  {cab("total", "Total", null, "text-right")}
+                  {cab("estado", "Estado", filtroLista("estado", "Estado"))}
+                  <th className={th} />
+                </tr>
+              </thead>
+              <tbody>
+                {visibles.length === 0 && <tr><td colSpan={nCols} className="px-2 py-4 text-center" style={cSlate}>{sub === "valorar" ? "No hay servicios por valorar." : "Nada coincide con las tarjetas y los filtros."}</td></tr>}
+                {visibles.map((r) => (editando === r.key ? (
+                  <FilaServicioEditable key={r.key} r={r} colSpan={nCols} textoBoton="Guardar" conTarifario onGuardar={(n, t) => guardarLinea(r, n, t)} onCancelar={() => setEditando(null)} />
+                ) : (
+                  <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) ? `${COLORS.orange}0D` : "white" }}>
+                    {conChk && <td className="px-2 py-1.5"><input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(sel, setSel, r.key)} /></td>}
+                    <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>{r.o.codigo}</td>
+                    <td className="px-2 py-1.5" style={cChar}>{sedeNombre(data.sedes, r.sedeId)}<span className="block text-[10px]" style={cSlate}>{ubicacionTexto(data.sedes, r.o).split(" · ").slice(0, -1).join(" · ")}</span></td>
+                    <td className="px-2 py-1.5"><b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b></td>
+                    <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 320 }}>
+                      {r.l.detalle}
+                      <span className="block text-[10px] line-clamp-1" style={cSlate}>{r.o.descripcion || r.o.tarea || ""}</span>
+                      {r.l.proveedor && <span className="block text-[10px]" style={cSlate}>Proveedor: {r.l.proveedor}</span>}
+                      {r.est === "rechazada" && r.l.motivoRechazo && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {r.l.motivoRechazo}</span>}
+                    </td>
+                    <td className="px-2 py-1.5 whitespace-nowrap" style={cChar}>
+                      {ESTADOS_LINEA_EDITABLES.includes(r.est)
+                        ? <><input key={`c${r.key}${r.l.cantidad}`} type="number" min="1" step="any" defaultValue={r.l.cantidad} aria-label="Cantidad" className={`${inputCelda} w-16`} style={inputStyle}
+                            onBlur={(e) => { const v = Number(e.target.value) || 1; if (v !== Number(r.l.cantidad)) guardarCampos(r, { cantidad: v }); }} /> <span className="text-[10px]" style={cSlate}>{r.l.unidad}</span></>
+                        : `${r.l.cantidad} ${r.l.unidad}`}
+                    </td>
+                    <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                      {ESTADOS_LINEA_EDITABLES.includes(r.est)
+                        ? <input key={`v${r.key}${r.l.costo}`} type="number" min="0" step="0.01" defaultValue={r.l.costo ?? ""} placeholder="$" aria-label="Costo unitario" className={`${inputCelda} w-20`} style={inputStyle}
+                            onBlur={(e) => { const v = e.target.value === "" ? null : Number(e.target.value); if (v !== (r.l.costo ?? null)) guardarCampos(r, { costo: v }); }} />
+                        : <span style={cChar}>{money(r.l.costo || 0)}</span>}
+                    </td>
+                    <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{r.total > 0 ? money(r.total) : "—"}</td>
+                    <td className="px-2 py-1.5"><Chip color={(ESTADOS[r.est] || ESTADOS.por_valorar).color}>{(ESTADOS[r.est] || ESTADOS.por_valorar).label}</Chip></td>
+                    <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                      <div className="flex items-center gap-2 justify-end">
+                        {ESTADOS_LINEA_EDITABLES.includes(r.est) && accion("Editar", COLORS.slate, () => setEditando(r.key))}
+                        {accion("Abrir orden", COLORS.charcoal, () => setAbrir({ id: r.o.id, tipo: r.tipoOrden }))}
+                      </div>
+                    </td>
+                  </tr>
+                )))}
+              </tbody>
+              {visibles.length > 0 && (
+                <tfoot>
+                  <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
+                    <td colSpan={conChk ? 7 : 6} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>{visibles.length} servicio(s)</td>
+                    <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalVisible)}</td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
         </>
       )}
 
@@ -8614,7 +8702,7 @@ function VistaServicios({ data, persist, user }) {
                 <th className={th} style={cSlate}>Tipo</th><th className={th} style={cSlate}>Descripción</th><th className={th} style={cSlate}>Unidad</th><th className={`${th} text-right`} style={cSlate}>Costo</th><th className={th} />
               </tr></thead>
               <tbody>
-                {tarifario.length === 0 && <tr><td colSpan={5} className="px-2 py-4 text-center" style={cSlate}>Sin servicios en el tarifario. Agrega uno arriba o guarda uno al valorarlo.</td></tr>}
+                {tarifario.length === 0 && <tr><td colSpan={5} className="px-2 py-4 text-center" style={cSlate}>Sin servicios en el tarifario. Agrega uno arriba o guarda uno al editarlo.</td></tr>}
                 {tarifario.map((c) => (
                   <tr key={c.id} style={{ borderTop: `1px solid ${COLORS.line}` }}>
                     <td className="px-2 py-1"><select value={c.tipo} onChange={(e) => setTar(c.id, { tipo: e.target.value })} className={caja} style={inputStyle}>{TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}</select></td>
@@ -8628,6 +8716,13 @@ function VistaServicios({ data, persist, user }) {
             </table>
           </div>
         </div>
+      )}
+
+      {ordenAbierta && (
+        <Modal title={ordenAbierta.codigo} onClose={() => setAbrir(null)} wide>
+          <TarjetaActividad item={{ ...ordenAbierta, tipo: abrir.tipo, ...(abrir.tipo === "correctivo" ? { tarea: ordenAbierta.descripcion } : {}) }}
+            data={data} acciones={acciones} rol="admin" permitirReasignar abiertoInicial onCompletada={() => setAbrir(null)} />
+        </Modal>
       )}
     </div>
   );
