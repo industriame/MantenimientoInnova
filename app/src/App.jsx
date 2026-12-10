@@ -15,7 +15,7 @@ import {
   QrCode, Wrench, ClipboardList, BarChart3, Plus, X, ChevronRight, ChevronDown,
   ChevronLeft, ChevronUp, AlertTriangle, CheckCircle2, Clock, DollarSign, Building2, Layers,
   Users, ShieldCheck, ArrowLeft, Download, Send, Trash2, Pencil, CalendarDays,
-  Filter, KeyRound, Eye, EyeOff, Camera, LogOut, TrendingUp, Wallet, Star, Info, RefreshCw, FileText, Search, Bell, Undo2, ShoppingCart
+  Filter, KeyRound, Eye, EyeOff, Camera, LogOut, TrendingUp, Wallet, Star, Info, RefreshCw, FileText, Search, Bell, ShoppingCart
 } from "lucide-react";
 import {
   BarChart, Bar, LineChart, Line, ReferenceLine, XAxis, YAxis, CartesianGrid,
@@ -88,7 +88,7 @@ const ESTADOS = {
   por_definir: { label: "Por definir", color: "#8D6FB8" },
   // Líneas de servicio dentro de una orden
   por_valorar: { label: "Por valorar", color: COLORS.ambar },
-  por_proformar: { label: "Lista para proforma", color: COLORS.orange },
+  por_proformar: { label: "Valorado", color: COLORS.orange },
   en_proforma: { label: "En proforma", color: "#7B5EA7" },
   ejecutado: { label: "Ejecutado", color: COLORS.verde },
 };
@@ -98,21 +98,6 @@ const ESTADOS_ABIERTOS = ["programada", "en_proceso", "espera"];
 
 /* Motivos frecuentes de reprogramación. El primero es el caso típico:
    se detecta en campo que falta un repuesto y hay que comprarlo. */
-/* Clasificación del proveedor: se define al crear el servicio, cuando todavía
-   no se sabe a quién se va a contratar. */
-const TIPOS_PROVEEDOR = [
-  "Climatización / HVAC",
-  "Sistema contra incendios",
-  "Eléctrico / subestación",
-  "Ascensores y elevadores",
-  "Fumigación y control de plagas",
-  "Limpieza especializada",
-  "Obra civil / albañilería",
-  "Cerrajería",
-  "Jardinería",
-  "Equipos de cocina",
-  "Otro",
-];
 
 const MOTIVOS_REPROG = [
   "Se adelanta por reprogramación",
@@ -1596,9 +1581,6 @@ function servicioASolicitud(srv, log, linea = "") {
     log: [...(srv.log || []), log],
   };
 }
-
-/* Un servicio se puede devolver a solicitud mientras el cliente no lo haya aprobado. */
-const servicioDevolvible = (srv) => !!srv.desdeSolicitud && ["por_definir", "por_aprobar"].includes(srv.estado);
 
 /* Título visible del servicio: el "Trabajo a realizar" que define el
    supervisor o, mientras no lo haya, la novedad que trae la solicitud. */
@@ -3389,7 +3371,6 @@ const ETIQUETAS_REGISTRO = {
   consumo: { label: "Material usado", color: COLORS.verde },
   correccion: { label: "Corrección", color: COLORS.rojo },
 };
-const ETIQUETAS_TECNICO = ["avance", "material", "servicio", "espera"];
 // "Requiere material" es el nombre anterior de Planificar (líneas ya guardadas)
 const etiquetaDe = (label) => Object.values(ETIQUETAS_REGISTRO).find((e) => e.label === label)
   || (label === "Requiere material" ? ETIQUETAS_REGISTRO.material : undefined);
@@ -3481,39 +3462,35 @@ const TIPOS_SERVICIO = ["Obra Civil", "Eléctrico/Electrónico", "Cerrajería", 
 const lineasDe = (o) => o?.serviciosReq || [];
 const totalLinea = (l) => (l.costo === null || l.costo === undefined || l.costo === "" ? 0 : (Number(l.cantidad) || 1) * (Number(l.costo) || 0));
 const ESTADOS_LINEA_EDITABLES = ["por_valorar", "por_proformar", "rechazada"];
+const TIPO_SERVICIO_COLOR = "#3B6EA5";
+// Valor de los servicios de una orden: cuenta desde que se valora (lo rechazado no suma)
+const valorLineas = (o) => lineasDe(o).filter((l) => l.estado !== "rechazada").reduce((a, l) => a + totalLinea(l), 0);
 
 function ServiciosOrden({ item, data, acciones, supervisor }) {
   const [agregando, setAgregando] = useState(false);
-  const vacio = { origen: "", tipo: TIPOS_SERVICIO[0], detalle: "", unidad: "servicio", cantidad: "1", costo: "", guardarCatalogo: false };
+  const vacio = { origen: "", tipo: TIPOS_SERVICIO[0], detalle: "", unidad: "servicio", cantidad: "1" };
   const [f, setF] = useState(vacio);
   const lineas = lineasDe(item);
-  const catalogo = data.catalogoServicios || [];
+  const tarifario = data.catalogoServicios || [];
   const guardar = async (nuevas, texto) => {
     await acciones.updateActividad(item, { serviciosReq: nuevas }, { sinRegistro: true, comentario: texto ? { texto, etiqueta: "servicio" } : undefined });
   };
   const elegirOrigen = (id) => {
-    const c = catalogo.find((x) => x.id === id);
-    setF(c ? { ...f, origen: id, tipo: c.tipo, detalle: c.desc, unidad: c.unidad || "servicio", costo: supervisor ? String(c.costo ?? "") : "", guardarCatalogo: false }
-      : { ...f, origen: "" });
+    const c = tarifario.find((x) => x.id === id);
+    setF(c ? { ...f, origen: id, tipo: c.tipo, detalle: c.desc, unidad: c.unidad || "servicio" } : { ...f, origen: "" });
   };
   const agregar = async () => {
     const detalle = f.detalle.trim();
     if (!detalle) return;
-    const costo = supervisor && f.costo !== "" ? Number(f.costo) : null;
+    const c = tarifario.find((x) => x.id === f.origen);
+    const costo = c && Number(c.costo) > 0 ? Number(c.costo) : null;   // del tarifario trae su valor; nuevo: lo pone el supervisor
     const linea = {
       id: uid("lin"), tipo: f.tipo, detalle, unidad: f.unidad.trim() || "servicio", cantidad: Number(f.cantidad) || 1,
-      costo, estado: costo == null ? "por_valorar" : "por_proformar", catalogoId: f.origen || "",
+      costo, estado: costo == null ? "por_valorar" : "por_proformar", tarifarioId: f.origen || "", proveedor: "",
       creadoPor: acciones.usuario?.id || "", creadoEn: fmtDate(new Date()),
     };
-    if (f.guardarCatalogo && !f.origen && supervisor) acciones.agregarCatalogoServicio({ id: uid("cat"), tipo: f.tipo, desc: detalle, unidad: linea.unidad, costo: costo ?? 0 });
-    await guardar([...lineas, linea], `Servicio requerido (${f.tipo}): ${detalle}`);
+    await guardar([...lineas, linea], `Servicio requerido (${f.tipo}): ${detalle} × ${linea.cantidad} ${linea.unidad}`);
     setF(vacio); setAgregando(false);
-  };
-  const cambiar = (id, p, texto) => guardar(lineas.map((l) => (l.id === id ? { ...l, ...p } : l)), texto);
-  const ponerValor = (l, v) => {
-    const costo = v === "" ? null : Number(v);
-    cambiar(l.id, { costo, estado: ["por_valorar", "por_proformar"].includes(l.estado) ? (costo == null ? "por_valorar" : "por_proformar") : l.estado },
-      costo == null ? "" : `Servicio ${l.tipo} valorado en ${money(costo * (Number(l.cantidad) || 1))}`);
   };
   const campo = "border rounded-md px-2 py-1.5 text-xs bg-white w-full";
   return (
@@ -3522,43 +3499,20 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
         <div className="border rounded-md bg-white" style={{ borderColor: COLORS.line }}>
           {lineas.map((l, k) => {
             const e = ESTADOS[l.estado] || ESTADOS.por_valorar;
-            const editable = ESTADOS_LINEA_EDITABLES.includes(l.estado);
+            const quitable = ESTADOS_LINEA_EDITABLES.includes(l.estado);
             return (
-              <div key={l.id} className="px-2 py-1.5 text-[11px] space-y-1" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
-                <div className="flex items-start gap-1.5">
-                  <span className="flex-1 min-w-0 break-words" style={l.estado === "rechazada" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
-                    <b>{l.tipo}</b> · {l.detalle}
-                    <span className="text-[10px]" style={cSlate}> · {l.cantidad} {l.unidad}</span>
-                    {l.migradoDe && <span className="text-[10px]" style={cSlate}> · de {l.migradoDe}</span>}
-                  </span>
-                  <Chip color={e.color}>{e.label}</Chip>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  {supervisor && (
-                    editable ? (
-                      <label className="flex items-center gap-1 text-[10px]" style={cSlate}>
-                        Costo unitario $
-                        <input type="number" min="0" step="0.01" defaultValue={l.costo ?? ""} onBlur={(ev) => { if (ev.target.value !== String(l.costo ?? "")) ponerValor(l, ev.target.value); }}
-                          className="border rounded px-1.5 py-0.5 text-[11px] w-20 text-right bg-white" style={inputStyle} />
-                      </label>
-                    ) : null
-                  )}
-                  {supervisor && <span className="font-semibold" style={cOrange}>{l.costo == null ? "Sin valor" : money(totalLinea(l))}</span>}
-                  <span className="flex-1" />
-                  {supervisor && l.estado === "aprobada" && (
-                    <button type="button" className="text-[10px] font-semibold" style={{ color: COLORS.verde }}
-                      onClick={() => cambiar(l.id, { estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) }, `Servicio ${l.tipo} ejecutado`)}>Marcar ejecutado</button>
-                  )}
-                  {supervisor && l.estado === "rechazada" && (
-                    <button type="button" className="text-[10px] font-semibold" style={cOrange}
-                      onClick={() => cambiar(l.id, { estado: l.costo == null ? "por_valorar" : "por_proformar", motivoRechazo: "" }, `Servicio ${l.tipo} replanteado`)}>Replantear</button>
-                  )}
-                  {(editable || (!supervisor && l.estado === "por_valorar")) && (
-                    <button type="button" className="text-[10px] font-semibold" style={{ color: COLORS.rojo }}
-                      onClick={() => guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`)}>Quitar</button>
-                  )}
-                </div>
-                {l.estado === "rechazada" && l.motivoRechazo && <p className="text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {l.motivoRechazo}</p>}
+              <div key={l.id} className="flex items-start gap-1.5 px-2 py-1.5 text-[11px]" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+                <span className="flex-1 min-w-0 break-words" style={l.estado === "rechazada" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
+                  <b>{l.tipo}</b> · {l.detalle}
+                  <span className="text-[10px]" style={cSlate}> · {l.cantidad} {l.unidad}{l.proveedor ? ` · ${l.proveedor}` : ""}{l.migradoDe ? ` · de ${l.migradoDe}` : ""}</span>
+                  {supervisor && l.costo != null && <b style={cOrange}> · {money(totalLinea(l))}</b>}
+                  {l.estado === "rechazada" && l.motivoRechazo && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {l.motivoRechazo}</span>}
+                </span>
+                <Chip color={e.color}>{e.label}</Chip>
+                {quitable && (
+                  <button type="button" className="text-[10px] font-semibold shrink-0" style={{ color: COLORS.rojo }}
+                    onClick={() => guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`)}>Quitar</button>
+                )}
               </div>
             );
           })}
@@ -3567,35 +3521,30 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
       {agregando ? (
         <div className="border rounded-md p-2 space-y-1.5 bg-white" style={{ borderColor: COLORS.line }}>
           <select value={f.origen} onChange={(e) => elegirOrigen(e.target.value)} className={campo} style={inputStyle}>
-            <option value="">Servicio nuevo</option>
-            {catalogo.map((c) => <option key={c.id} value={c.id}>{c.tipo} · {c.desc}{supervisor ? ` (${money(c.costo)} / ${c.unidad})` : ""}</option>)}
+            <option value="">Servicio nuevo (no está en el tarifario)</option>
+            {tarifario.map((c) => <option key={c.id} value={c.id}>{c.tipo} · {c.desc} ({c.unidad})</option>)}
           </select>
-          <div className="grid grid-cols-2 gap-1.5">
-            <select value={f.tipo} onChange={(e) => setF({ ...f, tipo: e.target.value })} className={campo} style={inputStyle}>
-              {TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}
-            </select>
-            <input value={f.unidad} onChange={(e) => setF({ ...f, unidad: e.target.value })} placeholder="Unidad (servicio, m², equipo…)" className={campo} style={inputStyle} />
-            <input type="number" min="1" step="any" value={f.cantidad} onChange={(e) => setF({ ...f, cantidad: e.target.value })} placeholder="Cantidad" className={campo} style={inputStyle} />
-            {supervisor && <input type="number" min="0" step="0.01" value={f.costo} onChange={(e) => setF({ ...f, costo: e.target.value })} placeholder="Costo unitario (vacío = por valorar)" className={campo} style={inputStyle} />}
-          </div>
+          <select value={f.tipo} onChange={(e) => setF({ ...f, tipo: e.target.value })} className={campo} style={inputStyle} disabled={!!f.origen}>
+            {TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}
+          </select>
           <textarea value={f.detalle} onChange={(e) => setF({ ...f, detalle: e.target.value })} rows={2} placeholder="Detalle del problema o de lo requerido"
             className={`${campo} resize-none`} style={inputStyle} />
-          {supervisor && !f.origen && (
-            <label className="flex items-center gap-1.5 text-[11px]" style={cSlate}>
-              <input type="checkbox" checked={f.guardarCatalogo} onChange={(e) => setF({ ...f, guardarCatalogo: e.target.checked })} />
-              Guardar en el catálogo de servicios
-            </label>
-          )}
+          <div className="grid grid-cols-2 gap-1.5">
+            <input type="number" min="1" step="any" value={f.cantidad} onChange={(e) => setF({ ...f, cantidad: e.target.value })} placeholder="Cantidad" className={campo} style={inputStyle} />
+            <input value={f.unidad} onChange={(e) => setF({ ...f, unidad: e.target.value })} placeholder="Unidad (servicio, m², equipo…)" className={campo} style={inputStyle} />
+          </div>
           <div className="flex gap-1.5">
             <button type="button" onClick={() => { setAgregando(false); setF(vacio); }} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold border bg-white" style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Cancelar</button>
-            <button type="button" disabled={!f.detalle.trim()} onClick={agregar} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold text-white disabled:opacity-40" style={{ background: "#3B6EA5" }}>Agregar servicio</button>
+            <button type="button" disabled={!f.detalle.trim()} onClick={agregar} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold text-white disabled:opacity-40" style={{ background: TIPO_SERVICIO_COLOR }}>Agregar servicio</button>
           </div>
         </div>
       ) : (
         <button type="button" onClick={() => setAgregando(true)} className="text-[11px] font-semibold px-2.5 py-1.5 rounded-md border bg-white"
-          style={{ borderColor: "#3B6EA5", color: "#3B6EA5" }}>+ {supervisor ? "Agregar servicio" : "Requerir servicio"}</button>
+          style={{ borderColor: TIPO_SERVICIO_COLOR, color: TIPO_SERVICIO_COLOR }}>+ Agregar servicio</button>
       )}
-      {!supervisor && <p className="text-[10px]" style={cSlate}>El supervisor pone el valor y lo manda a proforma; la orden sigue siendo la misma.</p>}
+      <p className="text-[10px]" style={cSlate}>
+        Puedes agregar uno o varios. Si no está en el tarifario queda por valorar: el supervisor le pone el valor en el módulo Servicios.
+      </p>
     </div>
   );
 }
@@ -3732,43 +3681,6 @@ function ListaMateriales({ materiales = [], onChange, stock = [], textoBoton, pe
             }}
             onNuevo={(nombre) => agregar({ nombre, unidad: "u" })} />
         </div>
-  );
-}
-
-/* Comentario nuevo para el registro: etiqueta + texto. Con "Requiere
-   material" se agregan uno o varios materiales: del kardex (aunque no haya
-   existencias) o escritos a mano si no están, cada uno con cantidad y unidad. */
-function NuevoComentario({ valor, onChange, etiquetas = ETIQUETAS_TECNICO, stock = [], requerido, placeholder, onGuardar }) {
-  const { texto = "", etiqueta = "", materiales = [] } = valor;
-  const set = (p) => onChange({ ...valor, ...p });
-  return (
-    <div className="space-y-1.5">
-      <div className="flex gap-1 flex-wrap">
-        {etiquetas.map((k) => {
-          const e = ETIQUETAS_REGISTRO[k];
-          const on = etiqueta === k;
-          return (
-            <button key={k} type="button" onClick={() => set({ etiqueta: on ? "" : k })}
-              className="text-[10px] font-semibold px-2 py-1 rounded-md"
-              style={on ? { background: e.color, color: "white" } : { border: `1px solid ${COLORS.line}`, color: COLORS.slate }}>
-              {e.label}
-            </button>
-          );
-        })}
-      </div>
-      {etiqueta === "material" && (
-        <ListaMateriales materiales={materiales} onChange={(m) => set({ materiales: m })} stock={stock} />
-      )}
-      <textarea value={texto} onChange={(e) => set({ texto: e.target.value })} rows={2}
-        placeholder={placeholder || (etiqueta === "material" ? "Detalle adicional (opcional)…" : "Qué se hizo, qué falta o qué se encontró…")}
-        className={`${inputCls} resize-none`} style={{ ...inputStyle, ...(requerido ? { borderColor: COLORS.orange } : {}) }} />
-      {onGuardar && (
-        <button type="button" onClick={onGuardar} disabled={!textoComentario(valor)}
-          className="w-full py-2 rounded-md text-xs font-semibold text-white disabled:opacity-40" style={{ background: COLORS.charcoal }}>
-          Guardar comentario
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -8305,292 +8217,6 @@ const ESTADOS_SERVICIO = ["programada", "en_proceso", "completada"];
    el valor final y la fecha, con lo que pasa a programada.
    ========================================================================= */
 
-/* El supervisor completa el servicio antes de enviarlo al cliente: título,
-   detalle, tipo de proveedor y presupuesto estimado. El proveedor concreto y
-   la fecha se definen después de la aprobación (FormCerrarServicio). La
-   ubicación y la foto vienen de la solicitud y no se cambian aquí. */
-function FormDefinirServicio({ srv, onSave, onClose, textoBoton }) {
-  const [trabajo, setTrabajo] = useState(srv.trabajo || "");
-  const [detalle, setDetalle] = useState(srv.detalle || "");
-  const [tipoProveedor, setTipoProveedor] = useState(srv.tipoProveedor || TIPOS_PROVEEDOR[0]);
-  const [presupuesto, setPresupuesto] = useState(srv.presupuesto || "");
-  const valido = trabajo.trim() && detalle.trim() && Number(presupuesto) > 0;
-
-  const novedad = novedadServicio(srv);
-
-  return (
-    <div className="space-y-3">
-      {srv.origenCodigo && (
-        <p className="text-[11px]" style={cSlate}>Creado desde <b style={cChar}>{srv.origenCodigo}</b>{novedad ? ` · ${novedad}` : ""}</p>
-      )}
-      <Field label="Trabajo a realizar" hint="Título corto que identifica el servicio. Lo define el supervisor.">
-        <input autoFocus={!trabajo} value={trabajo} onChange={(e) => setTrabajo(e.target.value)} className={inputCls} style={inputStyle} />
-      </Field>
-      <Field label="Detalle del trabajo" hint="Lo registró quien pasó la solicitud a servicio. Ajústalo si hace falta: es lo que el cliente lee para decidir.">
-        <textarea value={detalle} onChange={(e) => setDetalle(e.target.value)} rows={5}
-          className={`${inputCls} resize-none`} style={inputStyle} />
-      </Field>
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Tipo de proveedor" hint="El proveedor se asigna tras la aprobación.">
-          <select value={tipoProveedor} onChange={(e) => setTipoProveedor(e.target.value)}
-            className="w-full border rounded-md px-2 py-2 text-sm" style={inputStyle}>
-            {TIPOS_PROVEEDOR.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-        </Field>
-        <Field label="Presupuesto estimado (USD)">
-          <input type="number" min="0" step="0.01" value={presupuesto} onChange={(e) => setPresupuesto(e.target.value)}
-            placeholder="0.00" className={inputCls} style={inputStyle} />
-        </Field>
-      </div>
-      <button disabled={!valido}
-        onClick={() => {
-          onSave({ trabajo: trabajo.trim(), detalle: detalle.trim(), tipoProveedor, presupuesto: Number(presupuesto) || 0 });
-          onClose();
-        }}
-        className="w-full py-2.5 rounded-md font-semibold text-sm text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
-        {textoBoton}
-      </button>
-    </div>
-  );
-}
-
-/* Edición completa del servicio por el supervisor: cualquier dato de la
-   ficha, en cualquier etapa. Los cambios quedan en el historial. */
-const ESTADOS_SERVICIO_EDITABLES = ["por_definir", "por_aprobar", "aprobada", "programada", "en_proceso", "completada", "rechazada"];
-
-function FormEditarServicio({ srv, data, onSave, onClose }) {
-  const [f, setF] = useState(() => ({
-    descripcion: srv.descripcion || "",
-    trabajo: srv.trabajo || "",
-    detalle: srv.detalle || "",
-    sedeId: srv.sedeId || data.sedes[0]?.id || "",
-    faseId: srv.faseId || "",
-    activoId: srv.activoId || "",
-    criticidad: srv.criticidad || "",
-    tipoProveedor: srv.tipoProveedor || "",
-    presupuesto: srv.presupuesto || "",
-    proveedor: srv.proveedor || "",
-    presupuestoAprobado: srv.presupuestoAprobado ?? "",
-    fechaReporte: srv.fechaReporte || srv.createdAt || "",
-    horaReporte: srv.horaReporte || "",
-    fecha: srv.fecha || "",
-    estado: srv.estado || "por_definir",
-    fechaCompletada: srv.fechaCompletada || "",
-    horaCompletada: srv.horaCompletada || "",
-    resolucion: srv.resolucion || "",
-    motivoRechazo: srv.motivoRechazo || "",
-    fotoSolicitante: fotoSolicitudDe(srv), fotosSolicitante: fotosSolicitudDe(srv),
-    fotos: fotosDe({ ...srv, tipo: "servicio" }),
-  }));
-  const set = (patch) => setF((x) => ({ ...x, ...patch }));
-  // El registro (observaciones) no se edita: solo se le agrega un comentario
-  const [comentario, setComentario] = useState({});
-  const sede = data.sedes.find((x) => x.id === f.sedeId);
-  const fase = sede?.fases.find((x) => x.id === f.faseId);
-  const area = (k, label, rows = 3, hint) => (
-    <Field label={label} hint={hint}>
-      <textarea value={f[k]} onChange={(e) => set({ [k]: e.target.value })} rows={rows}
-        className={`${inputCls} resize-none`} style={inputStyle} />
-    </Field>
-  );
-  const sel = "w-full border rounded-md px-2 py-2 text-sm";
-
-  const guardar = () => {
-    const patch = {
-      ...f,
-      trabajo: f.trabajo.trim(), detalle: f.detalle.trim(), descripcion: f.descripcion.trim(),
-      presupuesto: Number(f.presupuesto) || 0,
-      presupuestoAprobado: f.presupuestoAprobado === "" ? null : Number(f.presupuestoAprobado),
-    };
-    if (srv.desdeSolicitud) patch.foto = f.fotoSolicitante;
-    const texto = textoComentario(comentario);
-    onSave(patch, texto ? { comentario: { texto, etiqueta: comentario.etiqueta || "" } } : {});
-    onClose();
-  };
-
-  return (
-    <div className="space-y-3">
-      {srv.origenCodigo && <p className="text-[11px]" style={cSlate}>Creado desde <b style={cChar}>{srv.origenCodigo}</b></p>}
-      <Field label="Ubicación">
-        <div className="space-y-1.5">
-          <select value={f.sedeId} onChange={(e) => set({ sedeId: e.target.value, faseId: "", activoId: "" })} className={sel} style={inputStyle}>
-            {data.sedes.map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-          </select>
-          <div className="grid grid-cols-2 gap-1.5">
-            <select value={f.faseId} onChange={(e) => set({ faseId: e.target.value, activoId: "" })} className={sel} style={inputStyle}>
-              <option value="">Fase…</option>
-              {(sede?.fases || []).map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-            </select>
-            <select value={f.activoId} onChange={(e) => set({ activoId: e.target.value })} className={sel} style={inputStyle}>
-              <option value="">Activo…</option>
-              {(fase?.activos || []).map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-            </select>
-          </div>
-        </div>
-      </Field>
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Fecha y hora de creación">
-          <div className="flex gap-1.5">
-            <input type="date" value={f.fechaReporte} onChange={(e) => set({ fechaReporte: e.target.value })}
-              className="flex-1 min-w-0 border rounded-md px-1.5 py-1.5 text-xs" style={inputStyle} />
-            <input type="time" value={f.horaReporte} onChange={(e) => set({ horaReporte: e.target.value })}
-              className="w-20 border rounded-md px-1.5 py-1.5 text-xs" style={inputStyle} />
-          </div>
-        </Field>
-        <Field label="Criticidad">
-          <select value={f.criticidad} onChange={(e) => set({ criticidad: e.target.value })} className={sel} style={inputStyle}>
-            <option value="">Sin definir</option>
-            {CRITICIDAD_IDS.map((c) => <option key={c} value={c}>{CRITICIDAD[c].label}</option>)}
-          </select>
-        </Field>
-      </div>
-      {fotosSolicitudDe(f).length > 0 && <FotosEvidencia fotos={fotosSolicitudDe(f)} onChange={(v) => set(patchFotosSolicitud(v))} label="Fotos de la solicitud" carpeta="solicitudes" />}
-
-      <Field label="Trabajo a realizar">
-        <input value={f.trabajo} onChange={(e) => set({ trabajo: e.target.value })} className={inputCls} style={inputStyle} />
-      </Field>
-      {area("detalle", "Detalle del trabajo", 4)}
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Tipo de proveedor">
-          <select value={f.tipoProveedor} onChange={(e) => set({ tipoProveedor: e.target.value })} className={sel} style={inputStyle}>
-            <option value="">Sin clasificar</option>
-            {TIPOS_PROVEEDOR.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-        </Field>
-        <Field label="Presupuesto estimado (USD)">
-          <input type="number" min="0" step="0.01" value={f.presupuesto} onChange={(e) => set({ presupuesto: e.target.value })}
-            className={inputCls} style={inputStyle} />
-        </Field>
-        <Field label="Proveedor">
-          <input value={f.proveedor} onChange={(e) => set({ proveedor: e.target.value })} className={inputCls} style={inputStyle} />
-        </Field>
-        <Field label="Valor aprobado (USD)" hint="Vacío = aún sin aprobar.">
-          <input type="number" min="0" step="0.01" value={f.presupuestoAprobado} onChange={(e) => set({ presupuestoAprobado: e.target.value })}
-            className={inputCls} style={inputStyle} />
-        </Field>
-        <Field label="Estado">
-          <select value={f.estado} onChange={(e) => set({ estado: e.target.value })} className={sel} style={inputStyle}>
-            {ESTADOS_SERVICIO_EDITABLES.map((e) => <option key={e} value={e}>{ESTADOS[e]?.label || e}</option>)}
-          </select>
-        </Field>
-        <Field label="Fecha programada">
-          <input type="date" value={f.fecha}
-            onChange={(e) => {
-              const v = e.target.value;
-              // La fecha arrastra el estado solo entre aprobado y programado
-              set({ fecha: v, ...(v && f.estado === "aprobada" ? { estado: "programada" } : {}),
-                ...(!v && f.estado === "programada" ? { estado: "aprobada" } : {}) });
-            }}
-            className={inputCls} style={inputStyle} />
-        </Field>
-      </div>
-      <Field label="Fecha y hora de finalización">
-        <div className="flex gap-1.5">
-          <input type="date" value={f.fechaCompletada} onChange={(e) => set({ fechaCompletada: e.target.value })}
-            className="flex-1 min-w-0 border rounded-md px-1.5 py-1.5 text-xs" style={inputStyle} />
-          <input type="time" value={f.horaCompletada} onChange={(e) => set({ horaCompletada: e.target.value })}
-            className="w-20 border rounded-md px-1.5 py-1.5 text-xs" style={inputStyle} />
-        </div>
-      </Field>
-      <Field label="Registro de la orden">
-        <div className="max-h-48 overflow-y-auto pr-0.5"><RegistroOrden texto={srv.observaciones} /></div>
-      </Field>
-      <Field label="Agregar comentario" hint="Queda en el registro con la fecha y no se puede editar.">
-        <NuevoComentario valor={comentario} onChange={setComentario} etiquetas={[...ETIQUETAS_TECNICO, "correccion"]} />
-      </Field>
-      {area("resolucion", "Novedades del servicio", 2)}
-      {(f.estado === "rechazada" || f.motivoRechazo) && area("motivoRechazo", "Motivo del rechazo", 2)}
-      <FotosEvidencia fotos={f.fotos} onChange={(v) => set({ fotos: v })} carpeta="servicios" />
-
-      <button onClick={guardar} className="w-full py-2.5 rounded-md font-semibold text-sm text-white" style={{ background: COLORS.orange }}>
-        Guardar cambios
-      </button>
-    </div>
-  );
-}
-
-/* Cierre del servicio aprobado: proveedor, valor final y fecha. */
-function FormCerrarServicio({ srv, onConfirm, onClose }) {
-  const [proveedor, setProveedor] = useState(srv.proveedor || "");
-  const [valor, setValor] = useState(srv.presupuestoAprobado ?? srv.presupuesto);
-  const [fecha, setFecha] = useState(srv.fecha || "");
-
-  return (
-    <div className="space-y-3">
-      <div className="rounded-md p-2.5" style={{ background: COLORS.cream }}>
-        <p className="text-xs font-semibold" style={cChar}>{tituloServicio(srv)}</p>
-        <p className="text-[11px] mt-1" style={cSlate}>
-          Aprobado por el cliente en <span className="font-semibold" style={cChar}>{money(srv.presupuestoAprobado ?? srv.presupuesto)}</span>
-        </p>
-      </div>
-
-      <Field label="Proveedor" hint={srv.tipoProveedor ? `Clasificación: ${srv.tipoProveedor}` : undefined}>
-        <input value={proveedor} onChange={(e) => setProveedor(e.target.value)}
-          placeholder="Nombre de la empresa contratada" className={inputCls} style={inputStyle} />
-      </Field>
-
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Valor final (USD)" hint="Puede diferir de lo aprobado.">
-          <input type="number" min="0" step="0.01" value={valor} onChange={(e) => setValor(e.target.value)}
-            className={inputCls} style={inputStyle} />
-        </Field>
-        <Field label="Fecha programada" hint="Opcional.">
-          <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={inputCls} style={inputStyle} />
-        </Field>
-      </div>
-
-      {fecha && (
-        <p className="text-[11px] rounded-md p-2.5" style={{ background: `${COLORS.verde}12`, color: COLORS.charcoal }}>
-          Al fijar la fecha, el servicio pasa a <b>Programada</b> y aparece en el calendario.
-        </p>
-      )}
-
-      <button
-        onClick={() => {
-          onConfirm({
-            proveedor: proveedor.trim(),
-            presupuestoAprobado: Number(valor) || 0,
-            fecha,
-            estado: fecha ? "programada" : "aprobada",
-          });
-          onClose();
-        }}
-        className="w-full py-2.5 rounded-md font-semibold text-sm text-white" style={{ background: COLORS.orange }}>
-        Guardar
-      </button>
-    </div>
-  );
-}
-
-/* Devolver a solicitud un servicio pasado por error (antes de que el cliente
-   lo apruebe), con confirmación. */
-function BotonDevolverSolicitud({ srv, acciones }) {
-  const [confirmar, setConfirmar] = useState(false);
-  if (!servicioDevolvible(srv)) return null;
-  const destino = ESTADOS[srv.previo?.estado]?.label;
-  return !confirmar ? (
-    <button onClick={() => setConfirmar(true)}
-      className="mt-1.5 flex items-center gap-1 text-[11px] font-semibold" style={cSlate}>
-      <Undo2 size={12} /> Devolver a solicitud
-    </button>
-  ) : (
-    <div className="mt-2 rounded-md p-2.5 border text-left" style={{ borderColor: COLORS.line, background: COLORS.paper }}>
-      <p className="text-[11px]" style={cChar}>
-        ¿Devolver <b>{srv.codigo}</b> a correctivos? Sale de Servicios y vuelve como solicitud
-        {destino && srv.previo?.fechaProgramada ? ` (${destino.toLowerCase()} para el ${srv.previo.fechaProgramada})` : " (sin programar)"}.
-      </p>
-      <div className="flex gap-1.5 mt-2">
-        <button onClick={() => setConfirmar(false)} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold border"
-          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Cancelar</button>
-        <button onClick={() => { acciones.devolverASolicitud(srv); setConfirmar(false); }}
-          className="flex-1 py-1.5 rounded-md text-[11px] font-semibold text-white" style={{ background: COLORS.charcoal }}>
-          Sí, devolver
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /* Servicios: una sola tabla para el supervisor, que define, aprueba,
    programa y cierra cada servicio. Se filtra y ordena desde los encabezados
    y se seleccionan varios para la proforma (PDF), enviarlos a aprobación,
@@ -8612,46 +8238,401 @@ function rechazoEnOrigen(d, servicios, autor) {
   }) };
 }
 
-/* Migración al modelo nuevo: un servicio (SRV) que nació de un correctivo
-   pasa a ser una línea de servicio de ese mismo correctivo y el SRV se quita,
-   para que la actividad no quede duplicada. Los servicios sin orden de origen
-   no se tocan. */
+/* Migración al modelo nuevo: ningún servicio es ya una orden aparte.
+   · Si nació de un correctivo, pasa a ser una línea de servicio de ese correctivo.
+   · Si no tiene orden de origen, se crea una orden SOL con el servicio como línea.
+   En los dos casos el SRV se quita, para que la actividad no quede duplicada. */
 const candidatosMigracion = (d) => (d.servicios || [])
-  .map((s) => ({ s, o: (d.solicitudes || []).find((x) => x.id === s.origenId) })).filter((x) => x.o);
+  .map((s) => ({ s, o: (d.solicitudes || []).find((x) => x.id === s.origenId) }));
 const estadoLineaDesdeSrv = (s) => ({
   por_definir: Number(s.presupuesto) > 0 ? "por_proformar" : "por_valorar", por_aprobar: "en_proforma",
   aprobada: "aprobada", programada: "aprobada", en_proceso: "aprobada", espera: "aprobada", completada: "ejecutado", rechazada: "rechazada",
 }[s.estado] || "por_valorar");
+const lineaDesdeSrv = (s) => {
+  const valor = s.presupuestoAprobado != null && !["por_definir", "por_aprobar", "rechazada"].includes(s.estado) ? Number(s.presupuestoAprobado) : Number(s.presupuesto) || 0;
+  return {
+    id: uid("lin"), tipo: TIPOS_SERVICIO.includes(s.tipoProveedor) ? s.tipoProveedor : "Especialidades",
+    detalle: s.trabajo || s.detalle || s.descripcion || "Servicio", unidad: "servicio", cantidad: 1,
+    costo: valor > 0 ? valor : null, estado: estadoLineaDesdeSrv(s), proveedor: s.proveedor || "", motivoRechazo: s.motivoRechazo || "",
+    migradoDe: s.codigo, creadoEn: s.fechaReporte || s.createdAt || "",
+  };
+};
 function migrarServiciosAOrden(d, autor) {
   const cand = candidatosMigracion(d);
   if (!cand.length) return d;
+  let acc = { ...d };
   const porOrden = new Map();
-  cand.forEach(({ s, o }) => {
-    const valor = s.presupuestoAprobado != null && !["por_definir", "por_aprobar", "rechazada"].includes(s.estado) ? Number(s.presupuestoAprobado) : Number(s.presupuesto) || 0;
-    const linea = {
-      id: uid("lin"), tipo: TIPOS_SERVICIO.includes(s.tipoProveedor) ? s.tipoProveedor : "Especialidades",
-      detalle: s.trabajo || s.detalle || s.descripcion || "Servicio", unidad: "servicio", cantidad: 1,
-      costo: valor > 0 ? valor : null, estado: estadoLineaDesdeSrv(s), proveedor: s.proveedor || "", motivoRechazo: s.motivoRechazo || "",
-      migradoDe: s.codigo, creadoEn: s.fechaReporte || s.createdAt || "",
+  cand.filter((x) => x.o).forEach(({ s, o }) => porOrden.set(o.id, [...(porOrden.get(o.id) || []), { linea: lineaDesdeSrv(s), srv: s }]));
+  acc.solicitudes = (acc.solicitudes || []).map((x) => {
+    const m = porOrden.get(x.id);
+    if (!m) return x;
+    return {
+      ...x, serviciosReq: [...lineasDe(x), ...m.map((y) => y.linea)], servicioId: "", servicioCodigo: "",
+      observaciones: conRegistro(x.observaciones, m.map((y) => lineaRegistro(autor, `Servicio ${y.srv.codigo} integrado a esta orden como servicio`, "servicio"))),
     };
-    porOrden.set(o.id, [...(porOrden.get(o.id) || []), { linea, srv: s }]);
+  });
+  // Sin orden de origen: nace una orden SOL con el servicio dentro
+  cand.filter((x) => !x.o).forEach(({ s }) => {
+    const n = siguienteNumero(acc, "SOL");
+    const estado = { completada: "completada", en_proceso: "en_proceso", programada: "programada", espera: "espera", aprobada: s.fecha ? "programada" : "pendiente" }[s.estado] || "pendiente";
+    const nueva = {
+      id: uid("sol"), codigo: codigoDe("SOL", n),
+      sedeId: s.sedeId, faseId: s.faseId || "", activoId: s.activoId || "",
+      descripcion: s.descripcion || s.trabajo || s.detalle || "Servicio", criticidad: s.criticidad || "",
+      solicitanteId: s.solicitanteId || "", fecha: s.fechaReporte || s.createdAt || fmtDate(new Date()), hora: s.horaReporte || "",
+      estado, tecnicoId: s.tecnicoId || "", fechaProgramada: s.fecha || "", fechaCompletada: s.fechaCompletada || "",
+      observaciones: conRegistro(s.observaciones, [lineaRegistro(autor, `Orden creada al integrar el servicio ${s.codigo}`, "servicio")]),
+      foto: s.foto || "", fotos: s.fotos || [], fotoSolicitante: "", resolucion: s.resolucion || "",
+      materiales: [], materialesEstado: "", consumos: s.consumos || [], reprogramaciones: s.reprogramaciones || [], log: s.log || [],
+      calificacion: s.calificacion || 0, comentarioCalif: s.comentarioCalif || "",
+      serviciosReq: [lineaDesdeSrv(s)],
+    };
+    acc = { ...acc, solicitudes: [nueva, ...(acc.solicitudes || [])], solCounter: n + 1 };
   });
   marcarBorrado("servicios", cand.map(({ s }) => s.id));
-  return {
-    ...d,
-    solicitudes: (d.solicitudes || []).map((x) => {
-      const m = porOrden.get(x.id);
-      if (!m) return x;
-      return {
-        ...x, serviciosReq: [...lineasDe(x), ...m.map((y) => y.linea)], servicioId: "", servicioCodigo: "",
-        observaciones: conRegistro(x.observaciones, m.map((y) => lineaRegistro(autor, `Servicio ${y.srv.codigo} integrado a esta orden como línea de servicio`, "servicio"))),
-      };
-    }),
-    servicios: (d.servicios || []).filter((s) => !cand.some((c) => c.s.id === s.id)),
-  };
+  return { ...acc, servicios: [] };
 }
 
-const ORDEN_ESTADO_SRV = ["por_definir", "por_valorar", "por_proformar", "en_proforma", "por_aprobar", "aprobada", "programada", "en_proceso", "ejecutado", "completada", "rechazada"];
+/* Cambia líneas de servicio de sus órdenes. refs: { tipoOrden, ordenId, id } */
+function aplicarLineas(d, refs, fn, nota, autor) {
+  const ids = new Set(refs.map((x) => `${x.tipoOrden}:${x.ordenId}:${x.id}`));
+  const actualizar = (o, tipoOrden) => (!lineasDe(o).some((l) => ids.has(`${tipoOrden}:${o.id}:${l.id}`)) ? o : {
+    ...o,
+    serviciosReq: lineasDe(o).map((l) => (ids.has(`${tipoOrden}:${o.id}:${l.id}`) ? fn(l) : l)),
+    ...(nota ? { observaciones: conRegistro(o.observaciones, [lineaRegistro(autor, nota, "servicio")]) } : {}),
+  });
+  return { ...d, ordenes: (d.ordenes || []).map((o) => actualizar(o, "preventivo")), solicitudes: (d.solicitudes || []).map((o) => actualizar(o, "correctivo")) };
+}
+const todasLasLineas = (data) => [
+  ...(data.ordenes || []).map((o) => ({ o, tipoOrden: "preventivo" })),
+  ...(data.solicitudes || []).map((o) => ({ o, tipoOrden: "correctivo" })),
+].flatMap(({ o, tipoOrden }) => lineasDe(o).map((l) => ({ o, l, tipoOrden, ref: { tipoOrden, ordenId: o.id, id: l.id }, key: `${tipoOrden}:${o.id}:${l.id}`, sedeId: o.sedeId })));
+
+/* Proforma de servicios agrupada por sede: una sección por sede con su
+   tabla y total, y luego el detalle de cada orden de la que nacen. */
+function construirProformaSedesHTML(items, data) {
+  const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const emitido = `${fmtDate(new Date())} ${fmtHora(new Date())}`;
+  const porSede = new Map();
+  items.forEach((it) => porSede.set(it.sedeId, [...(porSede.get(it.sedeId) || []), it]));
+  const sedes = [...porSede.keys()].sort((a, b) => sedeNombre(data.sedes, a).localeCompare(sedeNombre(data.sedes, b), "es"));
+  const cabecera = (t, sub) => `<div class="hdr"><div><h1>${esc(t)}</h1><p class="sub">${esc(sub)}</p></div>
+    <div class="marca"><img src="${LOGO_REPORTE}" alt="Innova Schools"><br><b>IndustriaMe</b>Gestión de mantenimiento<br>${esc(emitido)}</div></div>`;
+  const totalDe = (xs) => xs.reduce((a, x) => a + totalLinea(x.l), 0);
+  const secciones = sedes.map((sid) => {
+    const xs = porSede.get(sid);
+    const filas = xs.map((x, i) => `<tr><td class="c">${i + 1}</td><td><b>${esc(x.o.codigo)}</b><br><span class="mut">${esc(ubicacionTexto(data.sedes, x.o))}</span></td>
+      <td><b>${esc(x.l.tipo)}</b><br>${esc(x.l.detalle)}${x.l.proveedor ? `<br><span class="mut">Proveedor: ${esc(x.l.proveedor)}</span>` : ""}</td>
+      <td class="c">${esc(x.l.cantidad)} ${esc(x.l.unidad)}</td><td class="v">${esc(money(x.l.costo || 0))}</td><td class="v">${esc(money(totalLinea(x.l)))}</td></tr>`).join("");
+    const ordenes = [...new Map(xs.map((x) => [x.key.split(":").slice(0, 2).join(":"), x])).values()];
+    const detalle = ordenes.map((x) => {
+      const fotos = listaFotos({ ...x.o, tipo: x.tipoOrden });
+      const suyas = xs.filter((y) => y.o.id === x.o.id);
+      return `<div class="pagina">${cabecera("Detalle de la orden", `${x.o.codigo} · ${sedeNombre(data.sedes, sid)}`)}
+        <h2>${esc(x.o.descripcion || x.o.tarea || "")}</h2>
+        <div class="datos"><div><span>Ubicación</span><b>${esc(ubicacionTexto(data.sedes, x.o))}</b></div>
+          <div><span>Criticidad</span><b>${esc(x.o.criticidad || "—")}</b></div>
+          <div><span>Fecha programada</span><b>${esc(x.o.fechaProgramada || "—")}</b></div>
+          <div><span>Servicios en esta proforma</span><b>${suyas.length}</b></div></div>
+        <h3>Servicios requeridos</h3>
+        <table><tbody>${suyas.map((y) => `<tr><td><b>${esc(y.l.tipo)}</b> · ${esc(y.l.detalle)}</td><td class="c">${esc(y.l.cantidad)} ${esc(y.l.unidad)}</td><td class="v">${esc(money(totalLinea(y.l)))}</td></tr>`).join("")}</tbody></table>
+        ${fotos.length ? `<h3>Registro fotográfico (${fotos.length})</h3>${cuadriculaFotos(fotos)}` : ""}
+      </div>`;
+    }).join("");
+    return `<div class="pagina">${cabecera("Proforma de servicios", `${sedeNombre(data.sedes, sid)} · ${xs.length} servicio(s) · emitida el ${fmtDMY(fmtDate(new Date()))}`)}
+      <table><thead><tr><th>#</th><th>Orden / ubicación</th><th>Servicio</th><th style="text-align:center">Cantidad</th><th style="text-align:right">Costo unit.</th><th style="text-align:right">Total (USD)</th></tr></thead>
+      <tbody>${filas}<tr class="tot"><td colspan="5">Total ${esc(sedeNombre(data.sedes, sid))}</td><td class="v">${esc(money(totalDe(xs)))}</td></tr></tbody></table>
+      <div class="pie"><span>Documento generado desde IndustriaMe</span><span>Valores sujetos a aprobación</span></div></div>${detalle}`;
+  }).join("");
+  const resumen = sedes.length > 1 ? `<div class="pagina">${cabecera("Resumen por sede", `${items.length} servicio(s)`)}
+    <table><thead><tr><th>Sede</th><th style="text-align:center">Servicios</th><th style="text-align:right">Total (USD)</th></tr></thead><tbody>
+    ${sedes.map((sid) => `<tr><td>${esc(sedeNombre(data.sedes, sid))}</td><td class="c">${porSede.get(sid).length}</td><td class="v">${esc(money(totalDe(porSede.get(sid))))}</td></tr>`).join("")}
+    <tr class="tot"><td colspan="2">Total general</td><td class="v">${esc(money(totalDe(items)))}</td></tr></tbody></table></div>` : "";
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Proforma de servicios</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Helvetica Neue',Arial,sans-serif;color:#35383C;font-size:9pt;line-height:1.4}
+.pagina{padding:6px}
+.hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #35383C;padding-bottom:8px;margin-bottom:12px}
+.hdr h1{font-size:15pt;text-transform:uppercase;letter-spacing:.02em}
+.hdr .sub{font-size:9pt;color:#787D85;margin-top:2px}
+.marca{text-align:right;font-size:7.5pt;color:#787D85}
+.marca b{display:block;font-size:11pt;color:#ED5B23;letter-spacing:.06em}
+.marca img{max-height:34px;margin-bottom:3px}
+.datos{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin-bottom:10px}
+.datos span{display:block;font-size:6.8pt;text-transform:uppercase;letter-spacing:.05em;color:#8D939B}
+h2{font-size:11pt;border-left:3px solid #ED5B23;padding:3px 8px;background:#FAF8F4;margin:8px 0 8px}
+h3{font-size:7pt;text-transform:uppercase;letter-spacing:.05em;color:#8D939B;margin:10px 0 3px}
+table{width:100%;border-collapse:collapse;margin-top:6px}
+th,td{padding:5px 7px;border:1px solid #E3E0D8;vertical-align:top}
+thead th{background:#35383C;color:#fff;font-size:7pt;text-transform:uppercase;text-align:left}
+td.v{text-align:right;font-weight:700;width:90px;white-space:nowrap}
+td.c{text-align:center;width:70px}
+.mut{color:#8D939B;font-size:7.5pt}
+tr.tot td{background:#FDEEE7;color:#ED5B23;font-size:10pt;font-weight:700}
+${FOTOS_CSS}
+.pie{margin-top:14px;padding-top:5px;border-top:1px solid #D8D4CB;font-size:6.8pt;color:#8D939B;display:flex;justify-content:space-between}
+</style></head><body>${secciones}${resumen}</body></html>`;
+}
+
+/* Fila editable de un servicio: detalle, cantidad, unidad, valor y proveedor,
+   como en Pendientes de compra. */
+function FilaServicioEditable({ r, onGuardar, onCancelar, textoBoton, conTarifario, colSpan }) {
+  const l = r.l;
+  const [f, setF] = useState({ tipo: l.tipo, detalle: l.detalle, cantidad: String(l.cantidad), unidad: l.unidad, costo: l.costo ?? "", proveedor: l.proveedor || "" });
+  const [alTarifario, setAlTarifario] = useState(false);
+  const costo = f.costo === "" ? null : Number(f.costo);
+  const caja = "border rounded px-1.5 py-1 text-[11px] bg-white";
+  return (
+    <tr style={{ borderTop: `1px solid ${COLORS.line}`, background: `${COLORS.orange}08` }}>
+      <td colSpan={colSpan} className="px-2 py-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <b className="text-[11px]" style={cChar}>{r.o.codigo}</b>
+          <span className="text-[10px]" style={cSlate}>{sedeNombre(r.dataSedes, r.o.sedeId)}</span>
+          <select value={f.tipo} onChange={(e) => setF({ ...f, tipo: e.target.value })} className={caja} style={inputStyle}>
+            {TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}
+          </select>
+          <input value={f.detalle} onChange={(e) => setF({ ...f, detalle: e.target.value })} className={`${caja} flex-1 min-w-48`} style={inputStyle} placeholder="Detalle" />
+          <input type="number" min="1" step="any" value={f.cantidad} onChange={(e) => setF({ ...f, cantidad: e.target.value })} className={`${caja} w-16 text-right`} style={inputStyle} title="Cantidad" />
+          <input value={f.unidad} onChange={(e) => setF({ ...f, unidad: e.target.value })} className={`${caja} w-20`} style={inputStyle} title="Unidad" />
+          <label className="flex items-center gap-1 text-[10px]" style={cSlate}>$ unit.
+            <input type="number" min="0" step="0.01" value={f.costo} onChange={(e) => setF({ ...f, costo: e.target.value })} className={`${caja} w-20 text-right`} style={inputStyle} />
+          </label>
+          <input value={f.proveedor} onChange={(e) => setF({ ...f, proveedor: e.target.value })} className={`${caja} w-32`} style={inputStyle} placeholder="Proveedor (opcional)" />
+          <b className="text-[11px] whitespace-nowrap" style={cOrange}>{costo ? money(costo * (Number(f.cantidad) || 1)) : "—"}</b>
+          {conTarifario && !l.tarifarioId && (
+            <label className="flex items-center gap-1 text-[10px]" style={cSlate}><input type="checkbox" checked={alTarifario} onChange={(e) => setAlTarifario(e.target.checked)} /> Al tarifario</label>
+          )}
+          <button type="button" disabled={!f.detalle.trim() || (textoBoton === "Valorar" && !(costo > 0))}
+            onClick={() => onGuardar({ ...l, tipo: f.tipo, detalle: f.detalle.trim(), cantidad: Number(f.cantidad) || 1, unidad: f.unidad.trim() || "servicio", costo, proveedor: f.proveedor.trim(),
+              estado: ["por_valorar", "por_proformar"].includes(l.estado) ? (costo > 0 ? "por_proformar" : "por_valorar") : l.estado }, alTarifario)}
+            className="text-[11px] font-semibold px-2.5 py-1 rounded-md text-white disabled:opacity-40" style={{ background: COLORS.orange }}>{textoBoton}</button>
+          {onCancelar && <button type="button" onClick={onCancelar} className="text-[11px] font-semibold" style={cSlate}>Cancelar</button>}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+/* Servicios: módulo del supervisor, al estilo de Bodega.
+   · Por valorar: servicios que se agregaron a una orden sin precio (como Pendientes de compra).
+   · Proformas: lo valorado, agrupado por sede; se emite la proforma y se aprueba o rechaza.
+   · Tarifario: servicios conocidos con su unidad y costo de referencia (sin stock). */
+function VistaServicios({ data, persist, user }) {
+  const [sub, setSub] = useState("valorar");
+  const [fEstado, setFEstado] = useState("abiertos");
+  const [sel, setSel] = useState([]);
+  const [editando, setEditando] = useState(null);
+  const [rechazo, setRechazo] = useState(null);
+  const [progPdf, setProgPdf] = useState("");
+  const [confirmaMigrar, setConfirmaMigrar] = useState(false);
+  const [nuevoTar, setNuevoTar] = useState({ tipo: TIPOS_SERVICIO[0], desc: "", unidad: "servicio", costo: "" });
+  const autor = user?.nombre;
+  const todas = todasLasLineas(data).map((r) => ({ ...r, dataSedes: data.sedes }));
+  const porValorar = todas.filter((r) => r.l.estado === "por_valorar");
+  const enProforma = todas.filter((r) => r.l.estado !== "por_valorar");
+  const visibles = enProforma.filter((r) => fEstado === "todos" || (fEstado === "abiertos" ? ["por_proformar", "en_proforma", "aprobada"].includes(r.l.estado) : r.l.estado === fEstado));
+  const porSede = new Map();
+  visibles.forEach((r) => porSede.set(r.sedeId, [...(porSede.get(r.sedeId) || []), r]));
+  const sedesOrden = [...porSede.keys()].sort((a, b) => sedeNombre(data.sedes, a).localeCompare(sedeNombre(data.sedes, b), "es"));
+  const marcadas = todas.filter((r) => sel.includes(r.key));
+  const enEstado = (xs, ...e) => xs.filter((r) => e.includes(r.l.estado));
+  const totalSel = marcadas.reduce((a, r) => a + totalLinea(r.l), 0);
+  const cambiar = (refs, fn, nota) => persist((d) => aplicarLineas(d, refs, fn, nota, autor));
+  const guardarLinea = (r, nueva, alTarifario) => {
+    cambiar([r.ref], () => nueva, nueva.estado === "por_proformar" && r.l.estado === "por_valorar" ? `Servicio ${nueva.tipo} valorado en ${money(totalLinea(nueva))}` : `Servicio ${nueva.tipo} actualizado`);
+    if (alTarifario && Number(nueva.costo) > 0) persist((d) => ({ ...d, catalogoServicios: [...(d.catalogoServicios || []), { id: uid("tar"), tipo: nueva.tipo, desc: nueva.detalle, unidad: nueva.unidad, costo: Number(nueva.costo) }] }));
+    setEditando(null);
+  };
+  const descargar = (blob, nombre) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = nombre;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+  const proforma = async () => {
+    const xs = marcadas.filter((r) => totalLinea(r.l) > 0);
+    if (!xs.length) return;
+    setProgPdf("Preparando…");
+    try {
+      descargar(await generarPDF(construirProformaSedesHTML(xs, data), { onProgreso: setProgPdf }), `proforma-servicios-${fmtDate(new Date())}.pdf`);
+      const listas = enEstado(xs, "por_proformar");
+      if (listas.length) cambiar(listas.map((r) => r.ref), (l) => ({ ...l, estado: "en_proforma", proformaEn: fmtDate(new Date()) }), `Servicio enviado en proforma`);
+    } catch (e) { console.error("[proforma]", e); } finally { setProgPdf(""); }
+  };
+  const decidibles = enEstado(marcadas, "por_proformar", "en_proforma");
+  const aprobar = () => { cambiar(decidibles.map((r) => r.ref), (l) => ({ ...l, estado: "aprobada", decididoEn: fmtDate(new Date()) }), "Servicio aprobado"); setSel([]); };
+  const rechazar = () => {
+    const motivo = (rechazo || "").trim();
+    cambiar(decidibles.map((r) => r.ref), (l) => ({ ...l, estado: "rechazada", motivoRechazo: motivo, decididoEn: fmtDate(new Date()) }), `Servicio rechazado: ${motivo}. La orden sigue abierta para replantearlo`);
+    setSel([]); setRechazo(null);
+  };
+  const ejecutar = () => { cambiar(enEstado(marcadas, "aprobada").map((r) => r.ref), (l) => ({ ...l, estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) }), "Servicio ejecutado"); setSel([]); };
+  const replantear = () => { cambiar(enEstado(marcadas, "rechazada").map((r) => r.ref), (l) => ({ ...l, estado: l.costo > 0 ? "por_proformar" : "por_valorar", motivoRechazo: "" }), "Servicio replanteado"); setSel([]); };
+  const alternar = (k) => setSel((x) => (x.includes(k) ? x.filter((y) => y !== k) : [...x, k]));
+  const btn = "text-[11px] font-semibold px-2.5 py-1.5 rounded-md text-white disabled:opacity-40";
+  const candidatos = candidatosMigracion(data);
+  const tarifario = data.catalogoServicios || [];
+  const setTar = (id, p) => persist((d) => ({ ...d, catalogoServicios: (d.catalogoServicios || []).map((c) => (c.id === id ? { ...c, ...p } : c)) }));
+  const th = "px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
+  const caja = "border rounded px-1.5 py-1 text-[11px] bg-white";
+  const op = (id, label, n) => (
+    <button key={id} type="button" onClick={() => setSub(id)} className="px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5"
+      style={{ background: sub === id ? COLORS.charcoal : "white", color: sub === id ? "white" : COLORS.slate, border: `1px solid ${sub === id ? COLORS.charcoal : COLORS.line}` }}>
+      {label}{n > 0 && <span className="min-w-4 h-4 px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center" style={{ background: COLORS.orange }}>{n}</span>}
+    </button>
+  );
+  return (
+    <div className="mt-4 space-y-3">
+      <p className="text-xs" style={cSlate}>
+        Los servicios externos se piden dentro de cada orden. Aquí se valoran, se emite la proforma por sede y se aprueban; el tarifario guarda los servicios conocidos.
+      </p>
+      {candidatos.length > 0 && (
+        <div className="rounded-md p-2.5 border text-xs space-y-1.5" style={{ borderColor: COLORS.ambar, background: `${COLORS.ambar}12`, color: COLORS.charcoal }}>
+          <p><b>{candidatos.length} servicio(s) del modelo anterior</b> todavía son una orden aparte:</p>
+          <ul className="list-disc pl-4">
+            {candidatos.map(({ s, o }) => <li key={s.id}>{s.codigo} → {o ? `línea de servicio dentro de ${o.codigo}` : "orden nueva (SOL) con el servicio dentro"}</li>)}
+          </ul>
+          {confirmaMigrar ? (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span>Se quitan los SRV y no se puede deshacer.</span>
+              <button type="button" onClick={() => { persist((d) => migrarServiciosAOrden(d, autor)); setConfirmaMigrar(false); }} className={btn} style={{ background: COLORS.ambar }}>Sí, integrar</button>
+              <button type="button" onClick={() => setConfirmaMigrar(false)} className="text-[11px] font-semibold" style={cSlate}>Cancelar</button>
+            </div>
+          ) : <button type="button" onClick={() => setConfirmaMigrar(true)} className={btn} style={{ background: COLORS.ambar }}>Integrar a sus órdenes</button>}
+        </div>
+      )}
+      <div className="flex gap-1.5 flex-wrap">
+        {op("valorar", "Por valorar", porValorar.length)}
+        {op("proformas", "Proformas", enEstado(todas, "por_proformar", "en_proforma").length)}
+        {op("tarifario", "Tarifario", 0)}
+      </div>
+
+      {sub === "valorar" && (
+        <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
+          <table className="w-full text-xs text-left" style={{ minWidth: 700 }}>
+            <thead><tr style={{ background: COLORS.cream }}>
+              <th className={th} style={cSlate}>Orden</th><th className={th} style={cSlate}>Servicio</th><th className={th} style={cSlate}>Cantidad</th><th className={th} style={cSlate}>Pedido</th><th className={th} />
+            </tr></thead>
+            <tbody>
+              {porValorar.length === 0 && <tr><td colSpan={5} className="px-2 py-4 text-center" style={cSlate}>No hay servicios por valorar.</td></tr>}
+              {porValorar.map((r) => (editando === r.key ? (
+                <FilaServicioEditable key={r.key} r={r} colSpan={5} textoBoton="Valorar" conTarifario onGuardar={(n, t) => guardarLinea(r, n, t)} onCancelar={() => setEditando(null)} />
+              ) : (
+                <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}` }}>
+                  <td className="px-2 py-1.5 whitespace-nowrap" style={cChar}><b>{r.o.codigo}</b><span className="block text-[10px]" style={cSlate}>{sedeNombre(data.sedes, r.sedeId)}</span></td>
+                  <td className="px-2 py-1.5" style={cChar}><b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b> · {r.l.detalle}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap" style={cChar}>{r.l.cantidad} {r.l.unidad}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{r.l.creadoEn || "—"}</td>
+                  <td className="px-2 py-1.5 text-right"><button type="button" onClick={() => setEditando(r.key)} className="text-[11px] font-semibold" style={cOrange}>Valorar</button></td>
+                </tr>
+              )))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {sub === "proformas" && (
+        <>
+          <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
+            <span className="text-xs mr-auto" style={cChar}>
+              {marcadas.length ? <>{marcadas.length} marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca los servicios (por sede) para la proforma, aprobar o rechazar."}
+            </span>
+            <select value={fEstado} onChange={(e) => setFEstado(e.target.value)} className={caja} style={inputStyle}>
+              <option value="abiertos">Valorados, en proforma y aprobados</option>
+              <option value="todos">Todos</option>
+              {["por_proformar", "en_proforma", "aprobada", "rechazada", "ejecutado"].map((e) => <option key={e} value={e}>{ESTADOS[e].label}</option>)}
+            </select>
+            <button disabled={!marcadas.some((r) => totalLinea(r.l) > 0) || !!progPdf} onClick={proforma} className={btn} style={{ background: COLORS.charcoal }}>{progPdf || "Proforma PDF"}</button>
+            <button disabled={!decidibles.length} onClick={aprobar} className={btn} style={{ background: COLORS.verde }}>Aprobar{decidibles.length ? ` (${decidibles.length})` : ""}</button>
+            <button disabled={!decidibles.length} onClick={() => setRechazo("")} className={btn} style={{ background: COLORS.rojo }}>Rechazar{decidibles.length ? ` (${decidibles.length})` : ""}</button>
+            <button disabled={!enEstado(marcadas, "aprobada").length} onClick={ejecutar} className={btn} style={{ background: COLORS.verde }}>Ejecutado</button>
+            <button disabled={!enEstado(marcadas, "rechazada").length} onClick={replantear} className={btn} style={{ background: COLORS.orange }}>Replantear</button>
+          </div>
+          {rechazo !== null && (
+            <div className="flex gap-1.5 items-center rounded-md p-2" style={{ background: `${COLORS.rojo}0D` }}>
+              <input autoFocus value={rechazo} onChange={(e) => setRechazo(e.target.value)} placeholder="Motivo del rechazo" className="flex-1 min-w-0 border rounded-md px-2 py-1.5 text-xs bg-white" style={inputStyle} />
+              <button onClick={() => setRechazo(null)} className="text-[11px] font-semibold px-2" style={cSlate}>Cancelar</button>
+              <button disabled={!rechazo.trim()} onClick={rechazar} className={btn} style={{ background: COLORS.rojo }}>Confirmar rechazo</button>
+            </div>
+          )}
+          {sedesOrden.length === 0 && <div className="border rounded-md bg-white px-3 py-5 text-xs text-center" style={{ ...bLine, ...cSlate }}>Nada con este estado. Los servicios aparecen aquí cuando se valoran.</div>}
+          {sedesOrden.map((sid) => {
+            const xs = porSede.get(sid);
+            const todosSede = xs.every((r) => sel.includes(r.key));
+            return (
+              <div key={sid} className="overflow-x-auto border rounded-md bg-white" style={bLine}>
+                <table className="w-full text-xs text-left" style={{ minWidth: 760 }}>
+                  <thead>
+                    <tr style={{ background: COLORS.cream }}>
+                      <th className="px-2 py-1.5 w-8"><input type="checkbox" checked={todosSede} title="Marcar toda la sede"
+                        onChange={() => setSel((x) => (todosSede ? x.filter((k) => !xs.some((r) => r.key === k)) : [...new Set([...x, ...xs.map((r) => r.key)])]))} /></th>
+                      <th colSpan={5} className="px-2 py-1.5 text-xs font-bold" style={cChar}>{sedeNombre(data.sedes, sid)} <span className="font-normal" style={cSlate}>· {xs.length} servicio(s)</span></th>
+                      <th className="px-2 py-1.5 text-right text-xs font-bold whitespace-nowrap" style={cOrange}>{money(xs.reduce((a, r) => a + totalLinea(r.l), 0))}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {xs.map((r) => (editando === r.key ? (
+                      <FilaServicioEditable key={r.key} r={r} colSpan={7} textoBoton="Guardar" conTarifario onGuardar={(n, t) => guardarLinea(r, n, t)} onCancelar={() => setEditando(null)} />
+                    ) : (
+                      <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) ? `${COLORS.orange}0D` : "white" }}>
+                        <td className="px-2 py-1.5"><input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(r.key)} /></td>
+                        <td className="px-2 py-1.5 whitespace-nowrap font-bold" style={cChar}>{r.o.codigo}</td>
+                        <td className="px-2 py-1.5" style={cChar}>
+                          <b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b> · {r.l.detalle}
+                          {r.l.proveedor && <span className="block text-[10px]" style={cSlate}>Proveedor: {r.l.proveedor}</span>}
+                          {r.l.estado === "rechazada" && r.l.motivoRechazo && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {r.l.motivoRechazo}</span>}
+                        </td>
+                        <td className="px-2 py-1.5 whitespace-nowrap" style={cSlate}>{r.l.cantidad} {r.l.unidad} × {money(r.l.costo || 0)}</td>
+                        <td className="px-2 py-1.5"><Chip color={(ESTADOS[r.l.estado] || ESTADOS.por_valorar).color}>{(ESTADOS[r.l.estado] || ESTADOS.por_valorar).label}</Chip></td>
+                        <td className="px-2 py-1.5 text-right">{["por_proformar", "rechazada"].includes(r.l.estado) && <button type="button" onClick={() => setEditando(r.key)} className="text-[11px] font-semibold" style={cSlate}>Editar</button>}</td>
+                        <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalLinea(r.l))}</td>
+                      </tr>
+                    )))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {sub === "tarifario" && (
+        <div className="space-y-2">
+          <div className="border rounded-md bg-white p-2 flex items-center gap-1.5 flex-wrap" style={bLine}>
+            <select value={nuevoTar.tipo} onChange={(e) => setNuevoTar({ ...nuevoTar, tipo: e.target.value })} className={caja} style={inputStyle}>{TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}</select>
+            <input value={nuevoTar.desc} onChange={(e) => setNuevoTar({ ...nuevoTar, desc: e.target.value })} placeholder="Descripción del servicio" className={`${caja} flex-1 min-w-48`} style={inputStyle} />
+            <input value={nuevoTar.unidad} onChange={(e) => setNuevoTar({ ...nuevoTar, unidad: e.target.value })} placeholder="Unidad" className={`${caja} w-24`} style={inputStyle} />
+            <input type="number" min="0" step="0.01" value={nuevoTar.costo} onChange={(e) => setNuevoTar({ ...nuevoTar, costo: e.target.value })} placeholder="Costo" className={`${caja} w-24 text-right`} style={inputStyle} />
+            <button type="button" disabled={!nuevoTar.desc.trim() || !(Number(nuevoTar.costo) > 0)} className={btn} style={{ background: COLORS.orange }}
+              onClick={() => { persist((d) => ({ ...d, catalogoServicios: [...(d.catalogoServicios || []), { id: uid("tar"), tipo: nuevoTar.tipo, desc: nuevoTar.desc.trim(), unidad: nuevoTar.unidad.trim() || "servicio", costo: Number(nuevoTar.costo) }] })); setNuevoTar({ ...nuevoTar, desc: "", costo: "" }); }}>Agregar al tarifario</button>
+          </div>
+          <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
+            <table className="w-full text-xs text-left" style={{ minWidth: 640 }}>
+              <thead><tr style={{ background: COLORS.cream }}>
+                <th className={th} style={cSlate}>Tipo</th><th className={th} style={cSlate}>Descripción</th><th className={th} style={cSlate}>Unidad</th><th className={`${th} text-right`} style={cSlate}>Costo</th><th className={th} />
+              </tr></thead>
+              <tbody>
+                {tarifario.length === 0 && <tr><td colSpan={5} className="px-2 py-4 text-center" style={cSlate}>Sin servicios en el tarifario. Agrega uno arriba o guarda uno al valorarlo.</td></tr>}
+                {tarifario.map((c) => (
+                  <tr key={c.id} style={{ borderTop: `1px solid ${COLORS.line}` }}>
+                    <td className="px-2 py-1"><select value={c.tipo} onChange={(e) => setTar(c.id, { tipo: e.target.value })} className={caja} style={inputStyle}>{TIPOS_SERVICIO.map((t) => <option key={t}>{t}</option>)}</select></td>
+                    <td className="px-2 py-1"><input defaultValue={c.desc} onBlur={(e) => e.target.value.trim() && setTar(c.id, { desc: e.target.value.trim() })} className={`${caja} w-full`} style={inputStyle} /></td>
+                    <td className="px-2 py-1"><input defaultValue={c.unidad} onBlur={(e) => setTar(c.id, { unidad: e.target.value.trim() || "servicio" })} className={`${caja} w-24`} style={inputStyle} /></td>
+                    <td className="px-2 py-1 text-right"><input type="number" min="0" step="0.01" defaultValue={c.costo} onBlur={(e) => setTar(c.id, { costo: Number(e.target.value) || 0 })} className={`${caja} w-24 text-right`} style={inputStyle} /></td>
+                    <td className="px-2 py-1 text-right"><DeleteBtn onConfirm={() => persist((d) => ({ ...d, catalogoServicios: (d.catalogoServicios || []).filter((x) => x.id !== c.id) }))} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Orden de los estados de preventivos y correctivos (para ordenar y filtrar la tabla de Actividades)
 const ORDEN_ESTADO_ACT = ["pendiente", "programada", "en_proceso", "espera", "completada"];
 /* Filtro de encabezado por rango de fechas: desde / hasta (ambos opcionales) */
@@ -8667,10 +8648,9 @@ const enRango = (f, desde, hasta) => (!desde || (f && f >= desde)) && (!hasta ||
 const TIPOS_ACTIVIDAD = [
   { id: "preventivo", label: "Preventivo" },
   { id: "correctivo", label: "Correctivo" },
-  { id: "servicio", label: "Servicio" },
 ];
-const ESTADOS_FILTRO = [...new Set([...ORDEN_ESTADO_ACT, ...ORDEN_ESTADO_SRV])];
-const ESTADOS_CERRADOS = ["completada", "rechazada", "ejecutado"];
+const ESTADOS_FILTRO = [...ORDEN_ESTADO_ACT];
+const ESTADOS_CERRADOS = ["completada", "rechazada"];
 
 /* Planificar un correctivo sin programar: materiales antes de agendarlo.
    Lo disponible en la bodega de la sede queda por usar; lo que falta pasa a
@@ -8812,34 +8792,18 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const [programar, setProgramar] = useState(null);   // id de un correctivo sin programar
   const [planificar, setPlanificar] = useState(null); // id de un correctivo sin programar: materiales
   const [activar, setActivar] = useState(null);     // preventivo del plan sin orden
-  const [modal, setModal] = useState(null);         // servicio: completar / editar
-  const [cerrar, setCerrar] = useState(null);       // servicio aprobado: proveedor y fecha
-  const [gestionar, setGestionar] = useState(null);
-  const [sel, setSel] = useState([]);               // servicios marcados
-  const [rechazo, setRechazo] = useState(null);
-  const [confirmaMigrar, setConfirmaMigrar] = useState(false);
-  const [progPdf, setProgPdf] = useState("");
   const [pdf, setPdf] = useState("");
 
-  /* ---- Filas: una por actividad, con los mismos campos para los tres tipos ---- */
+  /* ---- Filas: una por orden (preventiva o correctiva). Los servicios van dentro de la orden ---- */
   const nombreDe = (id) => (id ? usuarioNombre(data.usuarios, id) : "");
   const filas = [];
-  // Cada servicio de una orden es una fila propia de tipo Servicio, ligada a su orden
-  const pushLineas = (o, tipoOrden) => lineasDe(o).forEach((l) => filas.push({
-    key: `lin:${o.id}:${l.id}`, id: l.id, tipo: "servicio", linea: { ordenId: o.id, tipoOrden, id: l.id, l },
-    codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
-    titulo: l.detalle, subtipo: l.tipo, detalle: `${l.cantidad} ${l.unidad} · ${o.descripcion || o.tarea || ""}`, criticidad: o.criticidad || "",
-    responsable: "", fSol: o.fecha || o.createdAt || "", fProg: o.fechaProgramada || "", estado: l.estado,
-    valor: l.estado === "rechazada" ? 0 : totalLinea(l), valorSrv: l.estado === "rechazada" ? 0 : totalLinea(l), raw: null,
-  }));
   (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || o.tecnicoId === user.id)).forEach((o) => {
     const v = valorMaterialesOrden(o, referencia);
-    pushLineas(o, "preventivo");
     filas.push({
       key: o.id, id: o.id, tipo: "preventivo", codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
       titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
       fSol: o.createdAt || "", fProg: o.fechaProgramada || "", estado: o.estado, motivoEspera: o.motivoEspera,
-      valor: v.total, desglose: v, cierre: o.cierre, raw: o,
+      valor: v.total + valorLineas(o), desglose: v, cierre: o.cierre, lineas: lineasDe(o), raw: o,
     });
   });
   if (esAdmin) {
@@ -8852,25 +8816,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   }
   (data.solicitudes || []).filter((s) => idsSede.includes(s.sedeId) && (esAdmin || s.tecnicoId === user.id)).forEach((s) => {
     const v = valorMaterialesOrden(s, referencia);
-    pushLineas(s, "correctivo");
     filas.push({
       key: s.id, id: s.id, tipo: "correctivo", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
       titulo: s.descripcion || "", criticidad: s.criticidad || "", responsable: nombreDe(s.tecnicoId), tecnicoId: s.tecnicoId || "",
       fSol: s.fecha || "", fProg: s.fechaProgramada || "", estado: s.estado, motivoEspera: s.motivoEspera,
-      valor: v.total, desglose: v, cierre: s.cierre, servicioCodigo: s.servicioCodigo, origenCodigo: s.origenCodigo, raw: s,
+      valor: v.total + valorLineas(s), desglose: v, cierre: s.cierre, lineas: lineasDe(s), origenCodigo: s.origenCodigo, raw: s,
     });
   });
-  const valorSrv = (s) => (s.presupuestoAprobado != null && !["por_definir", "por_aprobar", "rechazada"].includes(s.estado)
-    ? Number(s.presupuestoAprobado) : Number(s.presupuesto) || 0);
-  (data.servicios || []).filter((s) => idsSede.includes(s.sedeId)).forEach((s) => {
-    filas.push({
-      key: s.id, id: s.id, tipo: "servicio", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
-      titulo: tituloServicio(s), detalle: s.detalle || "", criticidad: s.criticidad || "", responsable: s.proveedor || "",
-      tipoProveedor: s.tipoProveedor || "", fSol: s.fechaReporte || s.createdAt || "", fProg: s.fecha || "", estado: s.estado,
-      valor: valorServicioPlan(s), valorSrv: valorSrv(s), origenCodigo: s.origenCodigo, raw: s,
-    });
-  });
-
   /* ---- Rango de fechas y tarjetas ---- */
   const abierta = (r) => !ESTADOS_CERRADOS.includes(r.estado);
   const atrasada = (r) => ESTADOS_ABIERTOS.includes(r.estado) && r.fProg && r.fProg < hoy;
@@ -8939,63 +8891,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     });
   const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
 
-  /* ---- Servicios: acciones por lote sobre lo marcado ---- */
-  const mostrarLote = esAdmin && tiposSel.includes("servicio");
-  const todosSrv = data.servicios || [];
-  const candidatos = candidatosMigracion(data);
-  // Lo marcado son servicios sueltos (SRV) y/o líneas de servicio de una orden
-  const marcadas = filas.filter((r) => r.tipo === "servicio" && sel.includes(r.key));
-  const seleccionados = marcadas.filter((r) => !r.linea).map((r) => r.raw);
-  const lineasSel = marcadas.filter((r) => r.linea);
-  const totalSel = marcadas.reduce((a, r) => a + r.valorSrv, 0);
-  const nSel = marcadas.length;
-  const srvVisibles = visibles.filter((r) => r.tipo === "servicio");
-  const todosMarcados = srvVisibles.length > 0 && srvVisibles.every((r) => sel.includes(r.key));
-  // Cambia líneas de servicio de sus órdenes (preventivas o correctivas)
-  const setLineas = (refs, fn, nota) => persist((d) => {
-    const ids = new Set(refs.map((x) => `${x.tipoOrden}:${x.ordenId}:${x.id}`));
-    const toca = (o, tipoOrden) => lineasDe(o).some((l) => ids.has(`${tipoOrden}:${o.id}:${l.id}`));
-    const actualizar = (o, tipoOrden) => (!toca(o, tipoOrden) ? o : {
-      ...o,
-      serviciosReq: lineasDe(o).map((l) => (ids.has(`${tipoOrden}:${o.id}:${l.id}`) ? fn(l) : l)),
-      ...(nota ? { observaciones: conRegistro(o.observaciones, [lineaRegistro(user?.nombre, nota, "servicio")]) } : {}),
-    });
-    return { ...d, ordenes: (d.ordenes || []).map((o) => actualizar(o, "preventivo")), solicitudes: (d.solicitudes || []).map((o) => actualizar(o, "correctivo")) };
-  });
-  const setSrv = (ids, fn) => persist((d) => ({ ...d, servicios: (d.servicios || []).map((x) => (ids.includes(x.id) ? fn(x) : x)) }));
-  const completo = (s) => !!(s.trabajo || "").trim() && Number(s.presupuesto) > 0;
-  const ahora = () => `${fmtDate(new Date())} · ${fmtHora(new Date())}`;
-  const registrar = (x, texto, de, a) => ({
-    observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, texto)]),
-    log: [...(x.log || []), { id: uid("log"), titulo: "Estado", detalle: `${ESTADOS[de]?.label || de} → ${ESTADOS[a]?.label || a}`, usuarioId: user?.id || "", sello: ahora() }],
-  });
-  const paraAprobar = seleccionados.filter((s) => (s.estado === "por_aprobar" || s.estado === "por_definir") && completo(s));
-  const paraRechazar = seleccionados.filter((s) => ["por_definir", "por_aprobar"].includes(s.estado));
-  // Una línea se puede decidir desde que tiene valor (con o sin proforma emitida)
-  const lineasAprobar = lineasSel.filter((r) => ["por_proformar", "en_proforma"].includes(r.estado));
-  const nAprobar = paraAprobar.length + lineasAprobar.length;
-  const nRechazar = paraRechazar.length + lineasAprobar.length;
-  const aprobar = () => {
-    if (paraAprobar.length) setSrv(paraAprobar.map((s) => s.id), (x) => ({ ...x, estado: "aprobada", presupuestoAprobado: Number(x.presupuesto) || 0, decididoEn: ahora(),
-      ...registrar(x, `Aprobado por ${money(x.presupuesto || 0)}`, x.estado, "aprobada") }));
-    if (lineasAprobar.length) setLineas(lineasAprobar.map((r) => r.linea), (l) => ({ ...l, estado: "aprobada", decididoEn: fmtDate(new Date()) }),
-      `Servicio aprobado (${lineasAprobar.length} línea(s))`);
-    setSel([]);
-  };
-  const rechazar = () => {
-    const ids = paraRechazar.map((s) => s.id);
-    const motivo = (rechazo || "").trim();
-    if (lineasAprobar.length) setLineas(lineasAprobar.map((r) => r.linea), (l) => ({ ...l, estado: "rechazada", motivoRechazo: motivo, decididoEn: fmtDate(new Date()) }),
-      `Servicio rechazado: ${motivo}. La orden sigue abierta para replantearlo`);
-    if (ids.length) persist((d) => {
-      const servicios = (d.servicios || []).map((x) => (ids.includes(x.id) ? {
-        ...x, estado: "rechazada", motivoRechazo: motivo, decididoEn: ahora(),
-        ...registrar(x, `Rechazado: ${motivo}`, x.estado, "rechazada"),
-      } : x));
-      return rechazoEnOrigen({ ...d, servicios }, servicios.filter((x) => ids.includes(x.id)), user?.nombre);
-    });
-    setSel([]); setRechazo(null);
-  };
   const descargar = (blob, nombre) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -9003,32 +8898,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
-  const proforma = async () => {
-    if (!nSel) return;
-    setProgPdf("Preparando…");
-    try {
-      // Cada línea sale en la proforma con el detalle de la orden de la que nace
-      const deLineas = lineasSel.map((r) => {
-        const o = (r.linea.tipoOrden === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === r.linea.ordenId) || {};
-        return { ...o, id: r.key, codigo: o.codigo, origenCodigo: undefined, trabajo: `${r.linea.l.tipo}: ${r.linea.l.detalle}`, tipoProveedor: r.linea.l.tipo,
-          presupuesto: totalLinea(r.linea.l), detalle: `${r.linea.l.cantidad} ${r.linea.l.unidad} × ${money(r.linea.l.costo || 0)}`,
-          descripcion: o.descripcion || o.tarea || "", desdeSolicitud: true };
-      });
-      descargar(await generarPDF(construirProformaHTML([...seleccionados, ...deLineas], data), { onProgreso: setProgPdf }), `proforma-servicios-${fmtDate(new Date())}.pdf`);
-      const listas = lineasSel.filter((r) => r.estado === "por_proformar");
-      if (listas.length) setLineas(listas.map((r) => r.linea), (l) => ({ ...l, estado: "en_proforma", proformaEn: fmtDate(new Date()) }), `Servicio enviado en proforma (${listas.length} línea(s))`);
-    } catch (e) { console.error("[proforma]", e); } finally { setProgPdf(""); }
-  };
-
   /* ---- PDF de lo filtrado: primero la tabla con valores y total; luego cada orden con sus fotos ---- */
   const descargarPDF = async () => {
-    const reales = visibles.filter((r) => r.raw && !r.linea);
+    const reales = visibles.filter((r) => r.raw);
     if (!reales.length || pdf) return;
     setPdf("Preparando…");
     try {
-      const items = reales.map((r) => ({
-        ...r.raw, tipo: r.tipo, tarea: r.titulo, ...(r.tipo === "servicio" ? { fechaProgramada: r.fProg } : {}),
-      }));
+      const items = reales.map((r) => ({ ...r.raw, tipo: r.tipo, tarea: r.titulo }));
       const valores = new Map(reales.map((r) => [r.id, r.valor]));
       const filtros = [
         sedesSel.length ? sedesSel.map((id) => sedeNombre(data.sedes, id)).join(", ") : "Todas las sedes",
@@ -9098,7 +8974,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const accion = (texto, color, onClick) => (
     <button type="button" onClick={onClick} className="text-[11px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>
   );
-  const btnLote = "text-[11px] font-semibold px-2.5 py-1.5 rounded-md text-white disabled:opacity-40";
   // Tarjetas cortas: título y total en dos líneas, el nº de órdenes al lado
   const tarjeta = ({ clave, activa, color, titulo, n, valor, onClick }) => (
     <button key={clave} type="button" onClick={onClick} aria-pressed={activa}
@@ -9112,8 +8987,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     </button>
   );
   const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
-  const nCols = (esAdmin ? 9 : 8) + (mostrarLote ? 1 : 0);
-  const srvGestion = gestionar && todosSrv.find((x) => x.id === gestionar);
+  const nCols = esAdmin ? 8 : 7;
 
   return (
     <div className="mt-4 space-y-3">
@@ -9178,64 +9052,17 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         </div>
       </div>
 
-      {/* Migración: servicios que nacieron de un correctivo y duplican su actividad */}
-      {esAdmin && candidatos.length > 0 && (
-        <div className="rounded-md p-2.5 border text-xs space-y-1.5" style={{ borderColor: COLORS.ambar, background: `${COLORS.ambar}12`, color: COLORS.charcoal }}>
-          <p>
-            <b>{candidatos.length} servicio(s) nacieron de un correctivo</b> y hoy duplican su actividad:{" "}
-            {candidatos.map(({ s, o }) => `${s.codigo} (de ${o.codigo})`).join(", ")}.
-          </p>
-          {confirmaMigrar ? (
-            <div className="flex items-center gap-2 flex-wrap">
-              <span>Cada servicio pasa a ser una línea de su correctivo y el SRV se quita. No se puede deshacer.</span>
-              <button type="button" onClick={() => { persist((d) => migrarServiciosAOrden(d, user?.nombre)); setConfirmaMigrar(false); }}
-                className={btnLote} style={{ background: COLORS.ambar }}>Sí, migrar</button>
-              <button type="button" onClick={() => setConfirmaMigrar(false)} className="text-[11px] font-semibold" style={cSlate}>Cancelar</button>
-            </div>
-          ) : (
-            <button type="button" onClick={() => setConfirmaMigrar(true)} className={btnLote} style={{ background: COLORS.ambar }}>Integrar a sus órdenes</button>
-          )}
+      {/* Servicios del modelo anterior que aún no se integran a su orden */}
+      {esAdmin && (data.servicios || []).length > 0 && (
+        <div className="rounded-md p-2.5 border text-xs" style={{ borderColor: COLORS.ambar, background: `${COLORS.ambar}12`, color: COLORS.charcoal }}>
+          Hay <b>{(data.servicios || []).length} servicio(s) del modelo anterior</b> que ya no se ven aquí. Intégralos como órdenes desde el módulo <b>Servicios</b>.
         </div>
-      )}
-
-      {/* Servicios: proforma, aprobar o rechazar lo marcado */}
-      {mostrarLote && (
-        <>
-          <div className="flex items-center gap-1.5 flex-wrap rounded-md p-2" style={{ background: COLORS.cream }}>
-            <span className="text-xs mr-auto" style={cChar}>
-              {nSel ? <>{nSel} servicio(s) marcado(s) · <b style={cOrange}>{money(totalSel)}</b></> : "Marca servicios en la tabla para la proforma, aprobar o rechazar varios a la vez."}
-            </span>
-            <button disabled={!nSel || !!progPdf} onClick={proforma} className={btnLote} style={{ background: COLORS.charcoal }}>
-              {progPdf || "Proforma PDF"}
-            </button>
-            <button disabled={!nAprobar} onClick={aprobar} className={btnLote} style={{ background: COLORS.verde }}>
-              Aprobar{nAprobar ? ` (${nAprobar})` : ""}
-            </button>
-            <button disabled={!nRechazar} onClick={() => setRechazo("")} className={btnLote} style={{ background: COLORS.rojo }}>
-              Rechazar{nRechazar ? ` (${nRechazar})` : ""}
-            </button>
-          </div>
-          {rechazo !== null && (
-            <div className="flex gap-1.5 items-center rounded-md p-2" style={{ background: `${COLORS.rojo}0D` }}>
-              <input autoFocus value={rechazo} onChange={(e) => setRechazo(e.target.value)} placeholder="Motivo del rechazo"
-                className="flex-1 min-w-0 border rounded-md px-2 py-1.5 text-xs bg-white" style={inputStyle} />
-              <button onClick={() => setRechazo(null)} className="text-[11px] font-semibold px-2" style={cSlate}>Cancelar</button>
-              <button disabled={!rechazo.trim()} onClick={rechazar} className={btnLote} style={{ background: COLORS.rojo }}>Confirmar rechazo</button>
-            </div>
-          )}
-        </>
       )}
 
       <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
         <table className="w-full text-xs text-left" style={{ minWidth: esAdmin ? 940 : 820 }}>
           <thead>
             <tr style={{ background: COLORS.cream }}>
-              {mostrarLote && (
-                <th className={th}>
-                  <input type="checkbox" checked={todosMarcados} title="Marcar los servicios filtrados"
-                    onChange={() => setSel(todosMarcados ? sel.filter((id) => !srvVisibles.some((r) => r.key === id)) : [...new Set([...sel, ...srvVisibles.map((r) => r.key)])])} />
-                </th>
-              )}
               {cab("codigo", "Código", filtroLista("codigo", "Código"))}
               {cab("tipo", "Tipo", filtroLista("tipo", "Tipo"))}
               {cab("sede", "Sede", filtroLista("sede", "Sede"))}
@@ -9252,34 +9079,29 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               <tr><td colSpan={nCols} className="px-2 py-4 text-center" style={cSlate}>Nada coincide con las tarjetas y los filtros.</td></tr>
             )}
             {visibles.map((r) => {
-              const esSrv = r.tipo === "servicio";
-              const esLinea = !!r.linea;
-              const s = esSrv && !esLinea ? r.raw : null;
-              const ok = s && completo(s);
+              const sinProgramar = r.tipo === "correctivo" && r.estado === "pendiente";
               return (
-                <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) && esSrv ? `${COLORS.orange}0D` : atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
-                  {mostrarLote && (
-                    <td className="px-2 py-1.5">
-                      {esSrv && <input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(sel, setSel, r.key)} />}
-                    </td>
-                  )}
+                <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
                   <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>
                     {r.codigo || <span style={cSlate}>—</span>}
                     {r.origenCodigo && <span className="block text-[9px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
-                    {r.servicioCodigo && <span className="block text-[9px] font-semibold" style={{ color: "#7B5EA7" }}>{r.servicioCodigo}</span>}
                   </td>
                   <td className="px-2 py-1.5"><TipoChip tipo={r.tipo} /></td>
                   <td className="px-2 py-1.5" style={cChar}>
                     {sedeNombre(data.sedes, r.sedeId)}
                     <span className="block text-[10px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
                   </td>
-                  <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 300 }}>
-                    {r.subtipo && <b className="text-[10px] uppercase mr-1" style={{ color: "#3B6EA5" }}>{r.subtipo} ·</b>}
+                  <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 320 }}>
                     {r.titulo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
-                    {esSrv && r.detalle && <span className="text-[10px] line-clamp-2" style={cSlate}>{r.detalle}</span>}
-                    {esLinea && r.linea.l.motivoRechazo && r.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {r.linea.l.motivoRechazo}</span>}
-                    {esSrv && !esLinea && s.motivoRechazo && s.estado === "rechazada" && <span className="block text-[10px]" style={{ color: COLORS.rojo }}>Rechazo: {s.motivoRechazo}</span>}
                     {r.cierre === "paliativo" && <span className="text-[9px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
+                    {r.lineas?.length > 0 && (
+                      <span className="inline-flex items-center gap-1 mt-0.5 text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded"
+                        style={{ background: `${TIPO_SERVICIO_COLOR}1A`, color: TIPO_SERVICIO_COLOR }}
+                        title={r.lineas.map((l) => `${l.tipo}: ${l.detalle}`).join("\n")}>
+                        Servicio{r.lineas.length > 1 ? ` ×${r.lineas.length}` : ""}
+                        {esAdmin && r.lineas.some((l) => l.estado === "por_valorar") ? " · por valorar" : ""}
+                      </span>
+                    )}
                   </td>
                   <td className="px-2 py-1.5">
                     {r.criticidad && CRITICIDAD[r.criticidad] ? <Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip> : <span style={cSlate}>—</span>}
@@ -9291,65 +9113,28 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   <td className="px-2 py-1.5"><EstadoChip estado={r.estado} motivo={r.motivoEspera} /></td>
                   {esAdmin && (
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">
-                      {esLinea ? (
-                        r.linea.l.costo == null ? <span className="text-[10px] font-semibold" style={{ color: COLORS.ambar }}>Por valorar</span>
-                          : <b style={{ ...cOrange, ...(r.estado === "rechazada" ? { textDecoration: "line-through", opacity: 0.6 } : {}) }}>{money(totalLinea(r.linea.l))}</b>
-                      ) : esSrv ? (
-                        <>
-                          <b style={{ ...cOrange, ...(s.estado === "rechazada" ? { textDecoration: "line-through", opacity: 0.6 } : {}) }}>{r.valorSrv > 0 ? money(r.valorSrv) : "—"}</b>
-                          {s.presupuestoAprobado != null && Number(s.presupuestoAprobado) !== Number(s.presupuesto) && !["por_definir", "por_aprobar"].includes(s.estado) && (
-                            <span className="block text-[9px]" style={cSlate}>est. {money(s.presupuesto || 0)}</span>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {r.valor > 0 ? <b style={cOrange}>{money(r.valor)}</b> : <span style={cSlate}>—</span>}
-                          {r.desglose?.usado > 0 && r.desglose?.pedido > 0 ? (
-                            <span className="block text-[9px]" style={cSlate}>usado {money(r.desglose.usado)} · por usar {money(r.desglose.pedido)}</span>
-                          ) : r.desglose?.pedido > 0 && <span className="block text-[9px]" style={cSlate}>material por usar</span>}
-                        </>
+                      {r.valor > 0 ? <b style={cOrange}>{money(r.valor)}</b> : <span style={cSlate}>—</span>}
+                      {(r.desglose?.total > 0 || valorLineas({ serviciosReq: r.lineas }) > 0) && (
+                        <span className="block text-[9px]" style={cSlate}>
+                          {[r.desglose?.total > 0 && `materiales ${money(r.desglose.total)}`, valorLineas({ serviciosReq: r.lineas }) > 0 && `servicios ${money(valorLineas({ serviciosReq: r.lineas }))}`].filter(Boolean).join(" · ")}
+                        </span>
                       )}
                     </td>
                   )}
                   <td className="px-2 py-1.5 whitespace-nowrap text-right">
                     <div className="flex items-center gap-2 justify-end">
-                      {r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan))
-                        : esLinea ? (
-                          <>
-                            {esAdmin && r.estado === "aprobada" && accion("Ejecutado", COLORS.verde, () => setLineas([r.linea], (l) => ({ ...l, estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) }), "Servicio ejecutado"))}
-                            {accion("Abrir orden", COLORS.charcoal, () => setAbrir({ id: r.linea.ordenId, tipo: r.linea.tipoOrden }))}
-                          </>
-                        ) : esSrv ? (
-                          esAdmin ? (
+                      {r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan)) : (
+                        <>
+                          {/* Sin programar: se agenda o se planifican sus materiales y servicios, como en Programación */}
+                          {sinProgramar && (
                             <>
-                              {s.estado === "por_definir" && accion(ok ? "Modificar" : "Completar", COLORS.orange, () => setModal({ srv: s, enviar: true }))}
-                              {s.estado === "aprobada" && accion("Programar", COLORS.orange, () => setCerrar(s))}
-                              {["programada", "en_proceso"].includes(s.estado) && accion("Gestionar", COLORS.charcoal, () => setGestionar(s.id))}
-                              <BotonDetalle item={{ ...s, tipo: "servicio", tarea: tituloServicio(s), fechaProgramada: s.fecha }} size={13} />
-                              <button onClick={() => setModal({ srv: s })} title="Editar la ficha del servicio"><Pencil size={12} color={COLORS.slate} /></button>
-                              <DeleteBtn onConfirm={() => {
-                                marcarBorrado("servicios", s.id);
-                                persist((d) => ({ ...d, servicios: (d.servicios || []).filter((x) => x.id !== s.id) }));
-                              }} />
+                              {accion("Programar", COLORS.orange, () => setProgramar(r.id))}
+                              {accion(`Planificar${(r.raw.necesidades || []).some((n) => n.estado !== "cancelado" && !n.noRequerido) || r.lineas.length ? " ✓" : ""}`, COLORS.charcoal, () => setPlanificar(r.id))}
                             </>
-                          ) : (
-                            <>
-                              <BotonDetalle item={{ ...s, tipo: "servicio", tarea: tituloServicio(s), fechaProgramada: s.fecha, ocultarCosto: true }} size={13} />
-                              <BotonDevolverSolicitud srv={s} acciones={acciones} />
-                            </>
-                          )
-                        ) : (
-                          <>
-                            {/* Sin programar: se agenda o se planifican sus materiales, como en Programación */}
-                            {r.tipo === "correctivo" && r.estado === "pendiente" && (
-                              <>
-                                {accion("Programar", COLORS.orange, () => setProgramar(r.id))}
-                                {accion(`Planificar${(r.raw.necesidades || []).some((n) => n.estado !== "cancelado" && !n.noRequerido) ? " ✓" : ""}`, COLORS.charcoal, () => setPlanificar(r.id))}
-                              </>
-                            )}
-                            {accion("Abrir", COLORS.charcoal, () => setAbrir({ id: r.id, tipo: r.tipo }))}
-                          </>
-                        )}
+                          )}
+                          {accion("Abrir", COLORS.charcoal, () => setAbrir({ id: r.id, tipo: r.tipo }))}
+                        </>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -9359,7 +9144,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {visibles.length > 0 && (
             <tfoot>
               <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={7 + (mostrarLote ? 1 : 0)} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
+                <td colSpan={7} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
                   {visibles.length} actividad(es)
                   {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
                 </td>
@@ -9393,35 +9178,10 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           <FormActivar item={activar} data={data} onConfirm={confirmarActivar} onClose={() => setActivar(null)} />
         </Modal>
       )}
-      {modal && (
-        <Modal title={`${modal.enviar ? "Completar" : "Editar"} ${modal.srv.codigo}`} onClose={() => setModal(null)} wide>
-          {modal.enviar ? (
-            <FormDefinirServicio srv={modal.srv} onClose={() => setModal(null)} textoBoton="Guardar"
-              onSave={(fd) => setSrv([modal.srv.id], (x) => ({ ...x, ...fd }))} />
-          ) : (
-            <>
-              <BotonDevolverSolicitud srv={modal.srv} acciones={acciones} />
-              <FormEditarServicio srv={modal.srv} data={data} onClose={() => setModal(null)}
-                onSave={(patch, opciones) => acciones.updateActividad({ ...modal.srv, tipo: "servicio" }, patch, opciones)} />
-            </>
-          )}
-        </Modal>
-      )}
-      {cerrar && (
-        <Modal title={`Programar ${cerrar.codigo}`} onClose={() => setCerrar(null)} wide>
-          <FormCerrarServicio srv={cerrar} onClose={() => setCerrar(null)}
-            onConfirm={(patch) => setSrv([cerrar.id], (x) => ({ ...x, ...patch }))} />
-        </Modal>
-      )}
-      {srvGestion && (
-        <Modal title={`Gestionar ${srvGestion.codigo}`} onClose={() => setGestionar(null)} wide>
-          <TarjetaActividad item={{ ...srvGestion, tipo: "servicio", tarea: tituloServicio(srvGestion), fechaProgramada: srvGestion.fecha }}
-            data={data} acciones={acciones} rol="admin" abiertoInicial onCompletada={() => setGestionar(null)} />
-        </Modal>
-      )}
     </div>
   );
 }
+
 
 /* ============================================================================
    REINICIO DE DATOS  ·  para ciclos de prueba
@@ -10219,66 +9979,6 @@ ${costos ? `<h3>Valores</h3>
 </tbody></table>` : ""}
 ${fotosSrv.length ? `<h3>Registro fotográfico (${fotosSrv.length})</h3>${cuadriculaFotos(fotosSrv)}` : ""}
 <div class="pie"><span>Documento generado desde IndustriaMe</span><span>${esc(srv.codigo)}</span></div>
-</body></html>`;
-}
-
-/* Proforma: resumen con el total y, después, el detalle de cada servicio. */
-function construirProformaHTML(servicios, data) {
-  const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const emitido = `${fmtDate(new Date())} ${fmtHora(new Date())}`;
-  const total = servicios.reduce((a, s) => a + (Number(s.presupuesto) || 0), 0);
-  const filas = servicios.map((s, i) => `<tr><td class="c">${i + 1}</td><td><b>${esc(s.codigo)}</b>${s.origenCodigo ? `<br><span class="mut">de ${esc(s.origenCodigo)}</span>` : ""}</td>
-    <td>${esc(sedeNombre(data.sedes, s.sedeId))}<br><span class="mut">${esc(ubicacionTexto(data.sedes, s))}</span></td>
-    <td><b>${esc(tituloServicio(s))}</b>${s.tipoProveedor ? `<br><span class="mut">${esc(s.tipoProveedor)}</span>` : ""}</td>
-    <td class="v">${esc(money(s.presupuesto || 0))}</td></tr>`).join("");
-  const cabecera = (t, sub) => `<div class="hdr"><div><h1>${esc(t)}</h1><p class="sub">${esc(sub)}</p></div>
-    <div class="marca"><img src="${LOGO_REPORTE}" alt="Innova Schools"><br><b>IndustriaMe</b>Gestión de mantenimiento<br>${esc(emitido)}</div></div>`;
-  const detalle = servicios.map((s) => {
-    const novedad = novedadServicio(s);
-    const fotos = listaFotos({ ...s, tipo: "servicio" });
-    return `<div class="pagina">${cabecera("Detalle del servicio", `${s.codigo} · ${sedeNombre(data.sedes, s.sedeId)}`)}
-      <h2>${esc(tituloServicio(s))}</h2>
-      <div class="datos"><div><span>Ubicación</span><b>${esc(ubicacionTexto(data.sedes, s))}</b></div>
-        <div><span>Tipo de proveedor</span><b>${esc(s.tipoProveedor || "—")}</b></div>
-        <div><span>Origen</span><b>${esc(s.origenCodigo || "—")}</b></div>
-        <div><span>Presupuesto estimado</span><b>${esc(money(s.presupuesto || 0))}</b></div></div>
-      ${novedad ? `<h3>Novedad reportada</h3><p class="txt">${esc(novedad)}</p>` : ""}
-      ${s.detalle ? `<h3>Detalle del servicio requerido</h3><p class="txt">${esc(s.detalle)}</p>` : ""}
-      ${fotos.length ? `<h3>Registro fotográfico (${fotos.length})</h3>${cuadriculaFotos(fotos)}` : ""}
-    </div>`;
-  }).join("");
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Proforma de servicios</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:'Helvetica Neue',Arial,sans-serif;color:#35383C;font-size:9pt;line-height:1.4}
-.pagina{padding:6px}
-.hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #35383C;padding-bottom:8px;margin-bottom:12px}
-.hdr h1{font-size:15pt;text-transform:uppercase;letter-spacing:.02em}
-.hdr .sub{font-size:9pt;color:#787D85;margin-top:2px}
-.marca{text-align:right;font-size:7.5pt;color:#787D85}
-.marca b{display:block;font-size:11pt;color:#ED5B23;letter-spacing:.06em}
-.marca img{max-height:34px;margin-bottom:3px}
-.datos{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin-bottom:10px}
-.datos span{display:block;font-size:6.8pt;text-transform:uppercase;letter-spacing:.05em;color:#8D939B}
-h2{font-size:11pt;border-left:3px solid #ED5B23;padding:3px 8px;background:#FAF8F4;margin:8px 0 8px}
-h3{font-size:7pt;text-transform:uppercase;letter-spacing:.05em;color:#8D939B;margin:10px 0 3px}
-.txt{white-space:pre-wrap;border:1px solid #E3E0D8;border-radius:2px;padding:6px 8px}
-table{width:100%;border-collapse:collapse;margin-top:6px}
-th,td{padding:5px 7px;border:1px solid #E3E0D8;vertical-align:top}
-thead th{background:#35383C;color:#fff;font-size:7pt;text-transform:uppercase;text-align:left}
-td.v{text-align:right;font-weight:700;width:110px;white-space:nowrap}
-td.c{text-align:center;width:24px}
-.mut{color:#8D939B;font-size:7.5pt}
-tr.tot td{background:#FDEEE7;color:#ED5B23;font-size:10pt;font-weight:700}
-${FOTOS_CSS}
-.pie{margin-top:14px;padding-top:5px;border-top:1px solid #D8D4CB;font-size:6.8pt;color:#8D939B;display:flex;justify-content:space-between}
-</style></head><body>
-<div class="pagina">${cabecera("Proforma de servicios", `${servicios.length} servicio(s) · emitida el ${fmtDMY(fmtDate(new Date()))}`)}
-<table><thead><tr><th>#</th><th>Código</th><th>Sede / ubicación</th><th>Trabajo</th><th style="text-align:right">Valor (USD)</th></tr></thead>
-<tbody>${filas}<tr class="tot"><td colspan="4">Total</td><td class="v">${esc(money(total))}</td></tr></tbody></table>
-<div class="pie"><span>Documento generado desde IndustriaMe</span><span>Valores estimados, sujetos a aprobación</span></div>
-</div>
-${detalle}
 </body></html>`;
 }
 
@@ -13510,6 +13210,7 @@ function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
     { id: "planual", label: "Plan anual", icon: <CalendarDays size={14} /> },
     { id: "monitoreo", label: "Monitoreo", icon: <BarChart3 size={14} /> },
     { id: "bodega", label: "Bodega", icon: <Layers size={14} /> },
+    { id: "servicios", label: "Servicios", icon: <Wrench size={14} /> },
     { id: "presupuesto", label: "Presupuesto", icon: <Wallet size={14} /> },
     { id: "reportes", label: "Reportes", icon: <Download size={14} /> },
     { id: "config", label: "Configuración", icon: <Users size={14} /> },
@@ -13531,6 +13232,7 @@ function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
       {tab === "planual" && <VistaPlanAnual data={data} sedes={data.sedes} />}
       {tab === "monitoreo" && <VistaMonitoreo data={data} />}
       {tab === "bodega" && <VistaBodega key={focoProg?.ts || 0} data={data} persist={persist} sedes={data.sedes} editable user={user} foco={focoProg} />}
+      {tab === "servicios" && <VistaServicios data={data} persist={persist} user={user} />}
       {tab === "reportes" && <VistaReportes data={data} sedes={data.sedes} user={user} />}
       {tab === "config" && <AdminConfiguracion data={data} persist={persist} setPlanModal={setPlanModal} />}
 
