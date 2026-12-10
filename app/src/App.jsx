@@ -1267,6 +1267,8 @@ function normalizeData(raw) {
     costoUnitario: Number(x.costoUnitario) || 0, minimo: Number(x.minimo) || 0,
   }));
   d.categorias = arr(d.categorias).length ? d.categorias : CATEGORIAS_BASE;
+  // Tarifario de servicios (data.catalogo_servicios): se guarda completo en cada escritura
+  d.catalogoServicios = arr(d.catalogoServicios).filter((c) => c && c.id);
   // Resúmenes de gestión generados a demanda, uno por mes (clave "YYYY-MM")
   d.resumenesMes = (raw.resumenesMes && typeof raw.resumenesMes === "object") ? raw.resumenesMes : {};
 
