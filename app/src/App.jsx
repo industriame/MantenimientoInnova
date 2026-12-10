@@ -3492,8 +3492,8 @@ function MaterialesOrden({ item, data, acciones, supervisor }) {
    proforma → en proforma → aprobada → ejecutada (o rechazada). */
 const TIPOS_SERVICIO = ["Obra Civil", "Eléctrico/Electrónico", "Cerrajería", "Generadores", "HVAC", "Limpieza Especial", "Vidriería", "Especialidades"];
 const lineasDe = (o) => o?.serviciosReq || [];
-/* Estado de una línea: "Ejecutado" no se marca a mano, lo da la orden al completarse (realizada). */
-const estadoLinea = (o, l) => (l.estado === "ejecutado" || (l.estado === "aprobada" && o?.estado === "completada") ? "ejecutado" : l.estado);
+/* Estado de una línea. "Ejecutado" no se marca a mano: se confirma al finalizar la orden. */
+const estadoLinea = (o, l) => l.estado;
 const ORDEN_ESTADO_LINEA = ["por_valorar", "por_proformar", "en_proforma", "aprobada", "ejecutado", "rechazada"];
 const totalLinea = (l) => (l.costo === null || l.costo === undefined || l.costo === "" ? 0 : (Number(l.cantidad) || 1) * (Number(l.costo) || 0));
 const ESTADOS_LINEA_EDITABLES = ["por_valorar", "por_proformar", "rechazada"];
@@ -5485,6 +5485,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const [hecho, setHecho] = useState("");
   // Material de bodega que se descuenta al finalizar
   const [usados, setUsados] = useState([]);
+  // Servicios de la orden que se confirman como realizados al finalizar
+  const [servOk, setServOk] = useState([]);
   // Cierre definitivo o paliativo (funciona, pero falta la solución de fondo)
   const [paliativa, setPaliativa] = useState(false);
   // Requiere servicio: lo realizado en la visita y cómo queda la orden
@@ -5617,7 +5619,9 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const hoyStr = fmtDate(new Date());
 
   // Material usado de bodega: se puede cargar en cualquier registro de trabajo
-  const conUsados = !soloPlanificar && ["avance", "continua", "material", "espera", "finalizada"].includes(tipo);
+  // Solo al finalizar: ahí se confirman los materiales y servicios de la lista de la orden
+  const conUsados = !soloPlanificar && tipo === "finalizada";
+  const serviciosFinal = lineasDe(item).filter((l) => !["rechazada", "ejecutado"].includes(l.estado));
   const consumosSel = conUsados ? usados
     .filter((u) => u.usar && cantNum(u.cantidad) > 0)
     .map((u) => ({ art: stock.find((a) => a.id === u.stockId), cantidad: cantNum(u.cantidad), necId: u.necId }))
@@ -5626,7 +5630,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     tipo === "material" ? mats.length > 0
     : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0 && momFinOk
       && sinEntregar.every((n) => noReq.includes(n.id)) && (!paliativa || !!falta.trim())
-    : tipo === "avance" ? !!texto.trim() || consumosSel.length > 0
+    : tipo === "avance" ? !!texto.trim()
     // Reprogramar: qué se hizo / qué falta y la fecha en que se sigue
     : tipo === "continua" ? !!texto.trim() && !!nuevaFecha && nuevaFecha >= hoyStr
     : tipo === "servicio" ? !!texto.trim() && !!obsServ.trim()
@@ -5645,7 +5649,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
   const limpiar = (msg) => {
     setTipo(""); setTexto(""); setMateriales([]); setMotivo(MOTIVOS_ESPERA[0]);
-    setNuevaFecha(""); setConfirmar(false); setUsados([]); setPaliativa(false); setFalta(""); setNoReq([]);
+    setNuevaFecha(""); setConfirmar(false); setUsados([]); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]);
     setObsServ(""); setModoServ("espera"); setHecho(msg); setMomFin(null);
     setTimeout(() => setHecho(""), 2500);
   };
@@ -5686,6 +5690,12 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         /* Material pedido que ya no se necesita: si no se compró, el pedido
            se cancela; si ya se compró, sigue en Pendientes de compra para
            ingresarlo a bodega, pero deja de frenar la orden. */
+        const ejecutados = serviciosFinal.filter((l) => servOk.includes(l.id) && l.estado === "aprobada");
+        const sinEjecutar = serviciosFinal.filter((l) => !ejecutados.includes(l));
+        if (serviciosFinal.length) patch.serviciosReq = lineasDe(item).map((l) => (ejecutados.includes(l) ? { ...l, estado: "ejecutado", ejecutadoEn: fmtDate(new Date()) } : l));
+        const notaServ = serviciosFinal.length
+          ? ` · Servicios ejecutados: ${ejecutados.length ? ejecutados.map((l) => `${l.tipo} (${l.detalle})`).join("; ") : "ninguno"}${sinEjecutar.length ? ` · sin ejecutar: ${sinEjecutar.map((l) => `${l.tipo} (${l.detalle})`).join("; ")}` : ""}`
+          : "";
         const dejados = sinEntregar.filter((n) => noReq.includes(n.id));
         const notaMat = dejados.length
           ? ` · Pedidos anulados: ${dejados.map((n) => `${textoNecesidad(n)}${n.estado === "comprado" ? " (ya comprado, pasa a bodega)" : ""}`).join("; ")}`
@@ -5704,8 +5714,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         };
         await acciones.updateActividad(item, patch, {
           comentario: paliativa
-            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "paliativa" }
-            : { texto: `${t}${notaMat}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "finalizada" },
+            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaServ}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "paliativa" }
+            : { texto: `${t}${notaMat}${notaServ}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "finalizada" },
           ...(paliativa ? { derivar: { pendiente: falta.trim() } } : {}),
           ...conc,
         });
@@ -5769,14 +5779,17 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
   /* Al elegir Finalizar se proponen los materiales pedidos en la orden que
      están en el kardex (y no se cancelaron ni se cargaron ya). */
-  const proponerUsados = () => setUsados((item.necesidades || [])
-    .filter((n) => n.stockId && n.estado !== "cancelado" && !n.consumido && conStock.some((a) => a.id === n.stockId))
-    .map((n) => ({ necId: n.id, stockId: n.stockId, cantidad: String(n.cantidad || 1), usar: true })));
+  const proponerUsados = () => {
+    setUsados((item.necesidades || [])
+      .filter((n) => n.stockId && n.estado !== "cancelado" && !n.consumido && conStock.some((a) => a.id === n.stockId))
+      .map((n) => ({ necId: n.id, stockId: n.stockId, cantidad: String(n.cantidad || 1), usar: true })));
+    setServOk(lineasDe(item).filter((l) => l.estado === "aprobada").map((l) => l.id));
+  };
   const boton = (k) => {
     const e = ETIQUETAS_REGISTRO[k];
     const on = tipo === k;
     return (
-      <button key={k} type="button" onClick={() => { setTipo(on ? "" : k); setConfirmar(false); if (!on && k === "finalizada" && !usados.length) proponerUsados(); }}
+      <button key={k} type="button" onClick={() => { setTipo(on ? "" : k); setConfirmar(false); if (!on && k === "finalizada") proponerUsados(); }}
         className="text-[11px] font-semibold px-2.5 py-1.5 rounded-md"
         style={on ? { background: e.color, color: "white" } : { border: `1px solid ${COLORS.line}`, color: COLORS.charcoal, background: "white" }}>
         {k === "finalizada" ? "Finalizar" : k === "continua" ? "Reprogramar" : e.label}
@@ -5817,11 +5830,14 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       {tipo === "servicio" && (
         <p className="text-[11px] font-semibold" style={cChar}>Detalle específicamente el servicio requerido</p>
       )}
+      {conUsados && (conStock.length > 0 || serviciosFinal.length > 0) && (
+        <p className="text-[11px] font-semibold" style={cChar}>Confirma los materiales y servicios de la orden antes de finalizar</p>
+      )}
       {conUsados && conStock.length > 0 && (
         <div className="rounded-md p-2 space-y-1.5 bg-white border" style={bLine}>
-          <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Material usado de bodega</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Materiales usados de bodega</p>
           {usados.length === 0 && (
-            <p className="text-[11px]" style={cSlate}>Si usaste material de bodega, agrégalo: se descuenta al registrar.</p>
+            <p className="text-[11px]" style={cSlate}>Si usaste material de bodega, agrégalo: se descuenta al finalizar.</p>
           )}
           {usados.map((u, i) => {
             const art = stock.find((a) => a.id === u.stockId);
@@ -5853,6 +5869,25 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
           <SelectorArticulo articulos={conStock.filter((a) => !usados.some((u) => u.stockId === a.id))} value=""
             textoBoton="Agregar material de bodega…"
             onChange={(id) => setUsados([...usados, { stockId: id, cantidad: "1", usar: true }])} />
+        </div>
+      )}
+      {conUsados && serviciosFinal.length > 0 && (
+        <div className="rounded-md p-2 space-y-1.5 bg-white border" style={bLine}>
+          <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Servicios realizados</p>
+          {serviciosFinal.map((l) => {
+            const aprobado = l.estado === "aprobada";
+            return (
+              <label key={l.id} className="flex items-center gap-1.5 text-left" style={{ opacity: aprobado ? 1 : 0.6 }}>
+                <input type="checkbox" disabled={!aprobado} checked={aprobado && servOk.includes(l.id)} className="shrink-0"
+                  onChange={(e) => setServOk(e.target.checked ? [...servOk, l.id] : servOk.filter((x) => x !== l.id))} />
+                <span className="flex-1 min-w-0 text-xs break-words" style={cChar}>
+                  <b>{l.tipo}</b> · {l.detalle} <span className="text-[10px]" style={cSlate}>· {l.cantidad} {l.unidad}</span>
+                </span>
+                <Chip color={(ESTADOS[l.estado] || ESTADOS.por_valorar).color}>{aprobado ? "Aprobado" : `${(ESTADOS[l.estado] || ESTADOS.por_valorar).label} · sin aprobar`}</Chip>
+              </label>
+            );
+          })}
+          <p className="text-[10px]" style={cSlate}>Los marcados pasan a Ejecutado en el módulo Servicios. Los no aprobados no se pueden dar por realizados.</p>
         </div>
       )}
       {tipo === "finalizada" && (
