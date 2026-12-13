@@ -4494,26 +4494,6 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
 /* Filtros de "Mis solicitudes". Agrupan estados en las tres etapas que le
    importan al solicitante: lo que espera, lo que ya está en marcha y lo
    terminado. Los estados internos del sistema se agrupan aquí. */
-const FILTROS_SOLICITUD = [
-  { id: "todas", label: "Todas", estados: [], color: COLORS.charcoal },
-  { id: "pendiente", label: "Sin atender", estados: ["pendiente"], color: COLORS.slate },
-  { id: "curso", label: "En curso", estados: ["programada", "en_proceso", "espera"], color: COLORS.orange },
-  { id: "completada", label: "Resueltas", estados: ["completada"], color: COLORS.verde },
-  { id: "calificar", label: "Por calificar", estados: ["completada"], color: COLORS.ambar, sinCalificar: true },
-  { id: "servicio", label: "Pasadas a servicio", estados: [], color: "#7B5EA7", soloServicios: true },
-];
-
-/* "Por calificar" comparte estado con "Resueltas", así que necesita su propia
-   condición: cerradas que el solicitante todavía no valoró. */
-function cumpleFiltro(s, f) {
-  if (f.id === "todas") return true;
-  // Las solicitudes pasadas a servicio tienen su propio filtro
-  if (f.soloServicios || s.esServicio) return !!f.soloServicios && !!s.esServicio;
-  if (!f.estados.includes(s.estado)) return false;
-  if (f.sinCalificar) return !s.calificacion;
-  return true;
-}
-
 /* Tarjeta de una solicitud propia. Se muestra compacta y el botón de
    información abre la ficha completa, para que la lista se pueda recorrer
    de un vistazo aunque haya muchas. */
@@ -5023,26 +5003,6 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
     );
   }
 
-  /* Sus solicitudes, incluidas las que se pasaron a servicio: siguen siendo
-     suyas y conservan el número, así que se muestran con el estado del
-     servicio (la fecha del reporte quedó en fechaReporte/horaReporte). */
-  const misSolicitudes = [
-    ...data.solicitudes.filter((s) => s.solicitanteId === user.id),
-    ...(data.servicios || []).filter((x) => x.desdeSolicitud && x.solicitanteId === user.id).map((x) => ({
-      ...x, esServicio: true, descripcion: x.descripcion || x.trabajo,
-      fecha: x.fechaReporte || x.createdAt || "", hora: x.horaReporte || "",
-      fechaProgramada: x.fecha || "",
-    })),
-  ].sort((a, b) => (a.fecha + a.hora < b.fecha + b.hora ? 1 : -1));
-
-  const [fEstado, setFEstado] = useState("todas");
-  const conteos = FILTROS_SOLICITUD.reduce((acc, f) => {
-    acc[f.id] = misSolicitudes.filter((s) => cumpleFiltro(s, f)).length;
-    return acc;
-  }, {});
-  const filtroActivo = FILTROS_SOLICITUD.find((f) => f.id === fEstado) || FILTROS_SOLICITUD[0];
-  const visibles = misSolicitudes.filter((s) => cumpleFiltro(s, filtroActivo));
-
   const calificar = (id, patch) => {
     persist((data) => ({ ...data, solicitudes: data.solicitudes.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
     // Al enviar, la tarjeta sale de "Por calificar": se confirma arriba de la lista
@@ -5123,40 +5083,9 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
             </div>
           )}
 
-          <SectionTitle count={visibles.length}>Mis solicitudes</SectionTitle>
-
-          {/* Filtros por estado: cada botón muestra cuántas hay, para no
-              hacer clic en uno vacío. Los que no tienen ninguna se ocultan. */}
-          <div className="flex gap-1.5 mb-3 flex-wrap">
-            {FILTROS_SOLICITUD.filter((f) => f.id === "todas" || conteos[f.id] > 0).map((f) => {
-              const activo = fEstado === f.id;
-              const color = f.color || COLORS.charcoal;
-              return (
-                <button key={f.id} onClick={() => setFEstado(f.id)}
-                  className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1.5 rounded-md border"
-                  style={{
-                    background: activo ? `${color}15` : "white",
-                    borderColor: activo ? color : COLORS.line,
-                    color: activo ? color : COLORS.slate,
-                  }}>
-                  {f.label}
-                  <span className="text-[10px] font-bold px-1 rounded"
-                    style={{ background: activo ? color : COLORS.line, color: activo ? "white" : COLORS.slate }}>
-                    {conteos[f.id]}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="space-y-2">
-            {visibles.map((s) => (
-              <TarjetaSolicitudMia key={s.id} s={s} data={data}
-                onCalificar={(patch) => calificar(s.id, patch)}
-                onActualizar={(patch) => calificar(s.id, patch)} />
-            ))}
-            {misSolicitudes.length === 0 && <Empty>Aún no has enviado solicitudes.</Empty>}
-          </div>
+          {/* La misma tabla que ve el supervisor en Actividades: sus solicitudes, con valores, calificación (editable), MTTA y MTTR */}
+          <VistaActividades data={data} persist={persist} persistYa={persistYa} user={user} rol="cliente" misSedeIds={misSedeIds}
+            onActualizarSolicitud={calificar} />
         </div>
       )}
 
@@ -8948,8 +8877,84 @@ function FiltroColumna({ tipo = "lista", opciones = [], valor, onChange, titulo 
   );
 }
 
-function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = [] }) {
+/* ---- Indicadores de tiempo de una orden ----
+   MTTA (tiempo de atención): desde que se creó la orden hasta lo primero que
+   se hizo en ella (inicio, avance, planificación, servicio, reprogramación…).
+   MTTR (tiempo de reparación): desde que se creó hasta que se finalizó, sea
+   definitiva o paliativa. Las fechas viven en texto, así que se arman con
+   fecha y hora; sin hora se toma el inicio del día. */
+const aMs = (fecha, hora) => {
+  if (!fecha) return null;
+  const t = new Date(`${fecha}T${hora || "00:00"}:00`).getTime();
+  return Number.isNaN(t) ? null : t;
+};
+const msDeRegistro = (f) => {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}:\d{2})$/.exec(f || "");
+  return m ? aMs(`${m[3]}-${m[2]}-${m[1]}`, m[4]) : null;
+};
+// Anotaciones de la bitácora que cuentan como "se hizo algo" en la orden
+const ETIQUETAS_ATENCION = ["Inicio", "Avance", "Planificar", "Requiere material", "Requiere servicio", "Reprogramada",
+  "Reparación paliativa", "En espera", "Tarea larga", "Material usado", "Compra", "Resolución", "Finalizada"];
+function tiemposOrden(o, tipo) {
+  const reg = leerRegistro(o.observaciones).filter((e) => !e.anterior && e.fecha);
+  const registros = reg.map((e) => msDeRegistro(e.fecha)).filter((x) => x != null).sort((a, b) => a - b);
+  const creacion = tipo === "preventivo" ? (registros[0] ?? aMs(o.createdAt)) : (aMs(o.fecha, o.hora) ?? registros[0] ?? null);
+  const cierre = o.estado === "completada" ? aMs(o.fechaCompletada, o.horaCompletada) : null;
+  const acciones = [
+    aMs(o.fechaInicio, o.horaInicio),
+    ...reg.filter((e) => ETIQUETAS_ATENCION.includes(e.etiqueta)).map((e) => msDeRegistro(e.fecha)),
+    ...(o.necesidades || []).map((n) => aMs(n.fecha, n.hora)),
+    cierre,
+  ].filter((x) => x != null && creacion != null && x >= creacion);
+  const primera = acciones.length ? Math.min(...acciones) : null;
+  return {
+    mtta: creacion != null && primera != null ? primera - creacion : null,
+    mttr: creacion != null && cierre != null && cierre >= creacion ? cierre - creacion : null,
+  };
+}
+function fmtTiempo(ms) {
+  if (ms == null) return "—";
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} h${min % 60 ? ` ${min % 60} min` : ""}`;
+  const d = Math.floor(h / 24);
+  return `${d} d${h % 24 ? ` ${h % 24} h` : ""}`;
+}
+const promedioMs = (xs) => {
+  const v = xs.filter((x) => x != null);
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+};
+
+/* Anchos de columna que se arrastran desde el borde del encabezado; se
+   recuerdan por pantalla en este navegador. */
+function useAnchosColumnas(clave, iniciales) {
+  const llave = `anchos-columnas:${clave}`;
+  const [anchos, setAnchos] = useState(() => {
+    try { return { ...iniciales, ...(JSON.parse(localStorage.getItem(llave) || "null") || {}) }; } catch { return iniciales; }
+  });
+  const guardar = (a) => { try { localStorage.setItem(llave, JSON.stringify(a)); } catch { /* sin almacenamiento: no se recuerda */ } };
+  const arrastrar = (col) => (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const x0 = e.clientX;
+    const w0 = anchos[col] || iniciales[col] || 100;
+    const mover = (ev) => setAnchos((a) => ({ ...a, [col]: Math.max(44, Math.round(w0 + (ev.clientX - x0))) }));
+    const soltar = () => {
+      window.removeEventListener("pointermove", mover);
+      window.removeEventListener("pointerup", soltar);
+      setAnchos((a) => { guardar(a); return a; });
+    };
+    window.addEventListener("pointermove", mover);
+    window.addEventListener("pointerup", soltar);
+  };
+  const restablecer = () => { setAnchos(iniciales); try { localStorage.removeItem(llave); } catch { /* nada que borrar */ } };
+  return { anchos, arrastrar, restablecer };
+}
+
+function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = [], onActualizarSolicitud }) {
   const esAdmin = rol === "admin";
+  const esCliente = rol === "cliente";
+  const verValor = esAdmin || esCliente;       // el técnico no ve costos
   const acciones = useAcciones(data, persist, user);
   const novedad = useReportarNovedad(data, persistYa, user);
   const hoy = fmtDate(new Date());
@@ -8963,17 +8968,18 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   // Tarjetas (multiselección: sin ninguna elegida se ve todo) y rango de fechas
   const [sedesSel, setSedesSel] = useState([]);
   const [tiposSel, setTiposSel] = useState([]);
+  const [soloServicio, setSoloServicio] = useState(false);   // tarjeta Servicio: solo órdenes que llevan servicios
   const [desde, setDesde] = useState(mesIni);
   const [hasta, setHasta] = useState(mesFin);
   const [conAbiertas, setConAbiertas] = useState(true);
-  // Filtros de los encabezados
-  // Listas: vacío = sin filtro; marcar varios valores los incluye
-  const [f, setF] = useState({ codigo: [], tipo: [], sede: [], texto: "", crit: [], prog: "", estado: [], valor: [] });
+  // Filtros de los encabezados. Listas: vacío = sin filtro; marcar varios valores los incluye
+  const [f, setF] = useState({ codigo: [], tipo: [], sede: [], texto: "", crit: [], prog: "", estado: [], valor: [], serv: [], calif: [] });
   const setFiltro = (p) => setF((x) => ({ ...x, ...p }));
   const [orden, setOrden] = useState({ col: "estado", asc: true });
 
   // Ventanas y acciones
   const [abrir, setAbrir] = useState(null);         // { id, tipo } de una orden
+  const [verSol, setVerSol] = useState(null);       // cliente: id de su solicitud
   const [programar, setProgramar] = useState(null);   // id de un correctivo sin programar
   const [planificar, setPlanificar] = useState(null); // id de un correctivo sin programar: materiales
   const [activar, setActivar] = useState(null);     // preventivo del plan sin orden
@@ -8982,30 +8988,36 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   /* ---- Filas: una por orden (preventiva o correctiva). Los servicios van dentro de la orden ---- */
   const nombreDe = (id) => (id ? usuarioNombre(data.usuarios, id) : "");
   const filas = [];
-  (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || o.tecnicoId === user.id)).forEach((o) => {
-    const v = valorMaterialesOrden(o, referencia);
-    filas.push({
-      key: o.id, id: o.id, tipo: "preventivo", codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
-      titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
-      fSol: o.createdAt || "", fProg: o.fechaProgramada || "", estado: o.estado, motivoEspera: o.motivoEspera,
-      valor: v.total + valorLineas(o), desglose: v, cierre: o.cierre, lineas: lineasDe(o), raw: o,
-    });
-  });
-  if (esAdmin) {
-    getPendientes(data).filter((p) => p.tipo === "preventivo" && idsSede.includes(p.sedeId)).forEach((p) => {
+  if (!esCliente) {
+    (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || o.tecnicoId === user.id)).forEach((o) => {
+      const v = valorMaterialesOrden(o, referencia);
       filas.push({
-        key: p.key, id: p.key, tipo: "preventivo", codigo: "", sedeId: p.sedeId, ubicacion: ubicacionTexto(data.sedes, p),
-        titulo: p.tarea || "", criticidad: "", responsable: "", tecnicoId: "", fSol: "", fProg: "", estado: "pendiente", valor: 0, plan: p,
+        key: o.id, id: o.id, tipo: "preventivo", codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
+        titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
+        fSol: o.createdAt || "", fProg: o.fechaProgramada || "", estado: o.estado, motivoEspera: o.motivoEspera,
+        valor: v.total + valorLineas(o), valorServ: valorLineas(o), desglose: v, cierre: o.cierre, lineas: lineasDe(o),
+        calif: 0, ...tiemposOrden(o, "preventivo"), raw: o,
       });
     });
+    if (esAdmin) {
+      getPendientes(data).filter((p) => p.tipo === "preventivo" && idsSede.includes(p.sedeId)).forEach((p) => {
+        filas.push({
+          key: p.key, id: p.key, tipo: "preventivo", codigo: "", sedeId: p.sedeId, ubicacion: ubicacionTexto(data.sedes, p),
+          titulo: p.tarea || "", criticidad: "", responsable: "", tecnicoId: "", fSol: "", fProg: "", estado: "pendiente", valor: 0, valorServ: 0,
+          lineas: [], calif: 0, mtta: null, mttr: null, plan: p,
+        });
+      });
+    }
   }
-  (data.solicitudes || []).filter((s) => idsSede.includes(s.sedeId) && (esAdmin || s.tecnicoId === user.id)).forEach((s) => {
+  (data.solicitudes || []).filter((s) => idsSede.includes(s.sedeId)
+    && (esAdmin || (esCliente ? s.solicitanteId === user.id : s.tecnicoId === user.id))).forEach((s) => {
     const v = valorMaterialesOrden(s, referencia);
     filas.push({
       key: s.id, id: s.id, tipo: "correctivo", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
       titulo: s.descripcion || "", criticidad: s.criticidad || "", responsable: nombreDe(s.tecnicoId), tecnicoId: s.tecnicoId || "",
       fSol: s.fecha || "", fProg: s.fechaProgramada || "", estado: s.estado, motivoEspera: s.motivoEspera,
-      valor: v.total + valorLineas(s), desglose: v, cierre: s.cierre, lineas: lineasDe(s), origenCodigo: s.origenCodigo, raw: s,
+      valor: v.total + valorLineas(s), valorServ: valorLineas(s), desglose: v, cierre: s.cierre, lineas: lineasDe(s), origenCodigo: s.origenCodigo,
+      calif: Number(s.calificacion) || 0, ...tiemposOrden(s, "correctivo"), raw: s,
     });
   });
   /* ---- Rango de fechas y tarjetas ---- */
@@ -9024,10 +9036,15 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const enFecha = filas.filter(pasaFecha);
   const pasaSedes = (r) => !sedesSel.length || sedesSel.includes(r.sedeId);
   const pasaTipos = (r) => !tiposSel.length || tiposSel.includes(r.tipo);
+  const pasaServ = (r) => !soloServicio || (r.lineas || []).length > 0;
   const resumen = (rows) => ({ n: rows.length, valor: rows.reduce((a, r) => a + r.valor, 0) });
-  const porSede = (id) => resumen(enFecha.filter((r) => r.sedeId === id && pasaTipos(r)));
-  const porTipo = (id) => resumen(enFecha.filter((r) => r.tipo === id && pasaSedes(r)));
+  const porSede = (id) => resumen(enFecha.filter((r) => r.sedeId === id && pasaTipos(r) && pasaServ(r)));
+  const porTipo = (id) => resumen(enFecha.filter((r) => r.tipo === id && pasaSedes(r) && pasaServ(r)));
+  // Servicio es un adicional dentro de la orden: cuenta las órdenes que lo llevan y suma solo el valor de sus servicios
+  const conServ = enFecha.filter((r) => pasaSedes(r) && pasaTipos(r) && (r.lineas || []).length > 0);
+  const resumenServ = { n: conServ.length, valor: conServ.reduce((a, r) => a + (r.valorServ || 0), 0) };
   const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
+  const tiposVisibles = TIPOS_ACTIVIDAD.filter((t) => !esCliente || t.id !== "preventivo");
 
   /* ---- Tabla: filtros de encabezado y orden ---- */
   const txt = f.texto.trim().toLowerCase();
@@ -9035,23 +9052,29 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const claves = {
     codigo: (x) => x.codigo || "~", tipo: (x) => x.tipo, sede: (x) => sedeNombre(data.sedes, x.sedeId),
     titulo: (x) => x.titulo.toLowerCase(), crit: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0),
-    fProg: (x) => x.fProg || "9999", valor: (x) => x.valor,
+    fProg: (x) => x.fProg || "9999", valor: (x) => x.valor, serv: (x) => (x.lineas || []).length,
+    calif: (x) => (califEstado(x) === "pend" ? -1 : x.calif), mtta: (x) => x.mtta ?? 9e15, mttr: (x) => x.mttr ?? 9e15,
     estado: (x) => `${atrasada(x) ? 0 : 1}${String(ESTADOS_FILTRO.indexOf(x.estado)).padStart(2, "0")}${x.fProg || "9999"}`,
   };
+  // Calificación: solo las solicitudes completadas se califican
+  const califEstado = (r) => (r.tipo !== "correctivo" || r.estado !== "completada" ? "na" : r.calif > 0 ? String(r.calif) : "pend");
   // Valor de cada fila en las columnas con lista, y cómo se muestra
   const valorCol = {
     codigo: (r) => r.codigo || "Sin código", tipo: (r) => r.tipo, sede: (r) => r.sedeId,
     crit: (r) => r.criticidad || "sin", estado: (r) => r.estado, valor: (r) => (r.valor > 0 ? money(r.valor) : "Sin valor"),
+    serv: (r) => ((r.lineas || []).length ? "con" : "sin"), calif: califEstado,
   };
   const etiquetaCol = {
     tipo: (k) => TIPOS_ACTIVIDAD.find((t) => t.id === k)?.label || k,
     sede: (k) => sedeNombre(data.sedes, k),
     crit: (k) => (k === "sin" ? "Sin definir" : CRITICIDAD[k]?.label || k),
     estado: (k) => (k === "__atrasada" ? "Atrasadas" : ESTADOS[k]?.label || k),
+    serv: (k) => (k === "con" ? "Con servicio" : "Sin servicio"),
+    calif: (k) => (k === "pend" ? "Pendiente de calificar" : k === "na" ? "No aplica" : `${k} ${k === "1" ? "estrella" : "estrellas"}`),
   };
   const enLista = (col, r) => !f[col].length || f[col].includes(valorCol[col](r))
     || (col === "estado" && f.estado.includes("__atrasada") && atrasada(r));
-  const baseTabla = enFecha.filter(pasaSedes).filter(pasaTipos);
+  const baseTabla = enFecha.filter(pasaSedes).filter(pasaTipos).filter(pasaServ);
   const opcionesDe = (col) => {
     const cuenta = new Map();
     baseTabla.forEach((r) => { const k = valorCol[col](r); cuenta.set(k, (cuenta.get(k) || 0) + 1); });
@@ -9062,10 +9085,14 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       if (n) ops.unshift({ k: "__atrasada", n, label: "Atrasadas" });
       return ops;
     }
+    if (col === "calif") {
+      const peso = (k) => (k === "pend" ? 99 : k === "na" ? -1 : Number(k));
+      return ops.sort((a, b) => peso(b.k) - peso(a.k));
+    }
     return ops.sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true }));
   };
   const visibles = baseTabla
-    .filter((r) => ["codigo", "tipo", "sede", "crit", "estado", "valor"].every((c) => enLista(c, r))
+    .filter((r) => ["codigo", "tipo", "sede", "crit", "estado", "valor", "serv", "calif"].every((c) => enLista(c, r))
       && (!txt || incluye([r.titulo, r.detalle, r.ubicacion, r.responsable], txt))
       && (!f.prog || r.fProg === f.prog))
     .sort((a, b) => {
@@ -9075,6 +9102,11 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       return orden.asc ? r : -r;
     });
   const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
+  const mttaProm = promedioMs(visibles.map((r) => r.mtta));
+  const mttrProm = promedioMs(visibles.map((r) => r.mttr));
+  const nMtta = visibles.filter((r) => r.mtta != null).length;
+  const nMttr = visibles.filter((r) => r.mttr != null).length;
+  const pendCalif = visibles.filter((r) => califEstado(r) === "pend").length;
 
   const descargar = (blob, nombre) => {
     const url = URL.createObjectURL(blob);
@@ -9094,6 +9126,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       const filtros = [
         sedesSel.length ? sedesSel.map((id) => sedeNombre(data.sedes, id)).join(", ") : "Todas las sedes",
         tiposSel.length ? tiposSel.map((id) => TIPOS_ACTIVIDAD.find((t) => t.id === id)?.label).join(", ") : "Todos los tipos",
+        soloServicio ? "Con servicio" : null,
         desde || hasta ? `${desde ? fmtDMY(desde) : "…"} a ${hasta ? fmtDMY(hasta) : "…"}` : null,
       ].filter(Boolean).join(" · ");
       const html = construirReporteHTML(items, data, {
@@ -9139,26 +9172,38 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     setProgramar(null);
   };
 
-  /* ---- Piezas de la tabla ---- */
-  const th = "px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-left whitespace-nowrap";
-  // Encabezado: clic en el nombre ordena; el embudo filtra (varios valores, como en Excel)
+  /* ---- Piezas de la tabla: letra y espacios compactos, columnas que se ajustan ---- */
+  const COLUMNAS = [
+    { id: "codigo", w: 78 }, { id: "tipo", w: 78 }, { id: "sede", w: 112 }, { id: "titulo", w: 250 }, { id: "crit", w: 74 },
+    { id: "fProg", w: 88 }, { id: "estado", w: 100 }, { id: "serv", w: 70 },
+    ...(verValor ? [{ id: "valor", w: 96 }] : []),
+    { id: "calif", w: 96 }, { id: "mtta", w: 72 }, { id: "mttr", w: 72 }, { id: "acc", w: 120 },
+  ];
+  const { anchos, arrastrar, restablecer } = useAnchosColumnas(`actividades-${rol}`, Object.fromEntries(COLUMNAS.map((c) => [c.id, c.w])));
+  const anchoTotal = COLUMNAS.reduce((a, c) => a + (anchos[c.id] || c.w), 0);
+  const th = "relative px-1.5 py-1 text-[8px] font-semibold uppercase tracking-wide text-left";
+  const td = "px-1.5 py-0.5 align-top";
+  // Encabezado: clic en el nombre ordena; el embudo filtra (varios valores, como en Excel); el borde derecho ajusta el ancho
   const cab = (col, label, filtro, extra = "") => (
-    <th className={`${th} ${extra}`} style={cSlate}>
-      <span className="inline-flex items-center gap-1">
+    <th className={`${th} ${extra}`} style={{ ...cSlate, width: anchos[col] }}>
+      <span className="inline-flex items-center gap-1 max-w-full">
         <button type="button" onClick={() => setOrden((o) => ({ col, asc: o.col === col ? !o.asc : true }))}
-          className="uppercase" style={orden.col === col ? cChar : cSlate}>
+          className="uppercase text-left" style={orden.col === col ? cChar : cSlate}>
           {label}{orden.col === col ? (orden.asc ? " ▲" : " ▼") : ""}
         </button>
         {filtro}
       </span>
+      <span role="separator" aria-label={`Ajustar ancho de ${label}`} onPointerDown={arrastrar(col)}
+        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-black/10" style={{ touchAction: "none" }} />
     </th>
   );
   const filtroLista = (col, titulo) => (
     <FiltroColumna titulo={titulo} opciones={opcionesDe(col)} valor={f[col]} onChange={(v) => setFiltro({ [col]: v })} />
   );
   const accion = (texto, color, onClick) => (
-    <button type="button" onClick={onClick} className="text-[11px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>
+    <button type="button" onClick={onClick} className="text-[8.8px] font-semibold whitespace-nowrap" style={{ color }}>{texto}</button>
   );
+  const mini = (el) => <span style={{ zoom: 0.8, display: "inline-block" }}>{el}</span>;
   // Tarjetas cortas: título y total en dos líneas, el nº de órdenes al lado
   const tarjeta = ({ clave, activa, color, titulo, n, valor, onClick }) => (
     <button key={clave} type="button" onClick={onClick} aria-pressed={activa}
@@ -9166,34 +9211,36 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       style={{ background: activa ? `${color}14` : "white", borderColor: activa ? color : COLORS.line, borderLeft: `3px solid ${color}` }}>
       <p className="text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap" style={{ color: activa ? color : COLORS.slate }}>{titulo}</p>
       <p className="text-xs font-bold whitespace-nowrap" style={cChar}>
-        {esAdmin ? money(valor) : n}
-        {esAdmin && <span className="ml-1 text-[9px] font-normal" style={cSlate}>· {n}</span>}
+        {verValor ? money(valor) : n}
+        {verValor && <span className="ml-1 text-[9px] font-normal" style={cSlate}>· {n}</span>}
       </p>
     </button>
   );
   const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
-  const nCols = esAdmin ? 8 : 7;
+  const solVista = verSol && (data.solicitudes || []).find((x) => x.id === verSol);
+  const nCols = COLUMNAS.length;
+  const grupo = "flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r";
 
   return (
     <div className="mt-4 space-y-3">
       <div className="flex items-start gap-2 flex-wrap">
         <p className="text-xs flex-1 min-w-48" style={cSlate}>
-          Preventivos, correctivos y servicios en una sola tabla. Elige tarjetas para acotar por sede, tipo y fechas, y filtra
-          desde cada encabezado.
+          {esCliente ? "Tus solicitudes en una sola tabla. " : "Preventivos y correctivos en una sola tabla; el servicio es un adicional dentro de la orden. "}
+          Elige tarjetas para acotar por sede, tipo y fechas, y filtra desde cada encabezado.
         </p>
+        {(esAdmin || esCliente) && (
+          <button type="button" onClick={descargarPDF} disabled={!visibles.some((r) => r.raw) || !!pdf}
+            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
+            style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+            <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
+          </button>
+        )}
         {esAdmin && (
-          <>
-            <button type="button" onClick={descargarPDF} disabled={!visibles.some((r) => r.raw) || !!pdf}
-              className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
-              style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-              <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
-            </button>
-            <button type="button" onClick={() => novedad.setNuevo(true)}
-              className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white"
-              style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
-              <Plus size={13} /> Reportar novedad
-            </button>
-          </>
+          <button type="button" onClick={() => novedad.setNuevo(true)}
+            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white"
+            style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
+            <Plus size={13} /> Reportar novedad
+          </button>
         )}
       </div>
       {novedad.msg && (
@@ -9202,10 +9249,10 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         </div>
       )}
 
-      {/* Tarjetas: sede | tipo | fechas (separadas; en el celular cada grupo ocupa su fila) */}
+      {/* Tarjetas: sede | tipo y servicio | fechas | indicadores (separadas; en el celular cada grupo ocupa su fila) */}
       <div className="flex flex-wrap gap-y-2 items-stretch">
         {sedesAlcance.length > 1 && (
-          <div className="flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r" style={bLine}>
+          <div className={grupo} style={bLine}>
             {sedesAlcance.map((s) => {
               const r = porSede(s.id);
               return tarjeta({ clave: s.id, activa: sedesSel.includes(s.id), color: sedeColor(data.sedes, s.id), titulo: s.nombre, n: r.n, valor: r.valor,
@@ -9213,27 +9260,41 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
             })}
           </div>
         )}
-        <div className="flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r" style={bLine}>
-          {TIPOS_ACTIVIDAD.map((t) => {
+        <div className={grupo} style={bLine}>
+          {tiposVisibles.map((t) => {
             const r = porTipo(t.id);
             return tarjeta({ clave: t.id, activa: tiposSel.includes(t.id), color: tipoMeta(t.id).color, titulo: t.label, n: r.n, valor: r.valor,
               onClick: () => alternar(tiposSel, setTiposSel, t.id) });
           })}
+          {tarjeta({ clave: "servicio", activa: soloServicio, color: TIPO_SERVICIO_COLOR, titulo: "Servicio", n: resumenServ.n, valor: resumenServ.valor,
+            onClick: () => setSoloServicio(!soloServicio) })}
         </div>
-        <div className="rounded-md px-2 py-1 border bg-white flex flex-col gap-0.5" style={{ borderColor: COLORS.line }}>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <p className="text-[9px] font-semibold uppercase tracking-wide" style={cSlate}>Fecha</p>
-            <input type="date" value={desde} max={hasta || undefined} onChange={(e) => setDesde(e.target.value)}
-              className="border rounded px-1 py-0 text-[10px] bg-white" style={inputStyle} title="Desde" />
-            <span className="text-[10px]" style={cSlate}>a</span>
-            <input type="date" value={hasta} min={desde || undefined} onChange={(e) => setHasta(e.target.value)}
-              className="border rounded px-1 py-0 text-[10px] bg-white" style={inputStyle} title="Hasta" />
-            <button type="button" onClick={() => { setDesde(mesIni); setHasta(mesFin); }} className="text-[10px] font-semibold" style={cOrange}>Mes actual</button>
+        <div className={`${grupo} items-center`} style={bLine}>
+          <div className="rounded-md px-2 py-1 border bg-white flex flex-col gap-0.5" style={{ borderColor: COLORS.line }}>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-[9px] font-semibold uppercase tracking-wide" style={cSlate}>Fecha</p>
+              <input type="date" value={desde} max={hasta || undefined} onChange={(e) => setDesde(e.target.value)}
+                className="border rounded px-1 py-0 text-[10px] bg-white" style={inputStyle} title="Desde" />
+              <span className="text-[10px]" style={cSlate}>a</span>
+              <input type="date" value={hasta} min={desde || undefined} onChange={(e) => setHasta(e.target.value)}
+                className="border rounded px-1 py-0 text-[10px] bg-white" style={inputStyle} title="Hasta" />
+              <button type="button" onClick={() => { setDesde(mesIni); setHasta(mesFin); }} className="text-[10px] font-semibold" style={cOrange}>Mes actual</button>
+            </div>
+            <label className="flex items-center gap-1 text-[9px]" style={cSlate} title="Muestra también lo abierto de fechas anteriores y lo que aún no tiene fecha">
+              <input type="checkbox" checked={conAbiertas} onChange={(e) => setConAbiertas(e.target.checked)} />
+              Incluir abiertas anteriores y sin fecha
+            </label>
           </div>
-          <label className="flex items-center gap-1 text-[9px]" style={cSlate} title="Muestra también lo abierto de fechas anteriores y lo que aún no tiene fecha">
-            <input type="checkbox" checked={conAbiertas} onChange={(e) => setConAbiertas(e.target.checked)} />
-            Incluir abiertas anteriores y sin fecha
-          </label>
+        </div>
+        <div className="flex gap-1.5 flex-wrap items-stretch">
+          {[["MTTA", "Atención", mttaProm, nMtta], ["MTTR", "Reparación", mttrProm, nMttr]].map(([sigla, nombre, valor, n]) => (
+            <div key={sigla} className="text-left rounded-md px-2 py-1 border bg-white" style={{ borderColor: COLORS.line }}
+              title={sigla === "MTTA" ? "Tiempo medio de atención: desde que se creó la orden hasta lo primero que se hizo en ella"
+                : "Tiempo medio de reparación: desde que se creó la orden hasta que se finalizó (definitiva o paliativa)"}>
+              <p className="text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap" style={cSlate}>{sigla} · {nombre}</p>
+              <p className="text-xs font-bold whitespace-nowrap" style={cChar}>{fmtTiempo(valor)}<span className="ml-1 text-[9px] font-normal" style={cSlate}>· {n}</span></p>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -9244,8 +9305,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         </div>
       )}
 
+      <div className="flex items-center justify-end gap-3 -mb-1">
+        {pendCalif > 0 && <span className="text-[10px]" style={cSlate}>{pendCalif} pendiente(s) de calificar</span>}
+        <button type="button" onClick={restablecer} className="text-[10px] font-semibold" style={cSlate} title="Volver al ancho original de las columnas">Restablecer columnas</button>
+      </div>
       <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-        <table className="w-full text-xs text-left" style={{ minWidth: esAdmin ? 940 : 820 }}>
+        <table className="text-[9.6px] leading-tight text-left" style={{ tableLayout: "fixed", width: anchoTotal, minWidth: "100%" }}>
+          <colgroup>{COLUMNAS.map((c) => <col key={c.id} style={{ width: anchos[c.id] || c.w }} />)}</colgroup>
           <thead>
             <tr style={{ background: COLORS.cream }}>
               {cab("codigo", "Código", filtroLista("codigo", "Código"))}
@@ -9255,8 +9321,12 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               {cab("crit", "Criticidad", filtroLista("crit", "Criticidad"))}
               {cab("fProg", "F. programada", <FiltroColumna tipo="fecha" titulo="F. programada" valor={f.prog} onChange={(v) => setFiltro({ prog: v })} />)}
               {cab("estado", "Estado", filtroLista("estado", "Estado"))}
-              {esAdmin && cab("valor", "Valor", filtroLista("valor", "Valor"), "text-right")}
-              <th className={th} />
+              {cab("serv", "Servicio", filtroLista("serv", "Servicio"))}
+              {verValor && cab("valor", "Valor", filtroLista("valor", "Valor"), "text-right")}
+              {cab("calif", "Calificación", filtroLista("calif", "Calificación"))}
+              {cab("mtta", "MTTA")}
+              {cab("mttr", "MTTR")}
+              <th className={th} style={{ width: anchos.acc }} />
             </tr>
           </thead>
           <tbody>
@@ -9265,50 +9335,63 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
             )}
             {visibles.map((r) => {
               const sinProgramar = r.tipo === "correctivo" && r.estado === "pendiente";
+              const ce = califEstado(r);
               return (
                 <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
-                  <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>
+                  <td className={`${td} font-bold break-words`} style={cChar}>
                     {r.codigo || <span style={cSlate}>—</span>}
-                    {r.origenCodigo && <span className="block text-[9px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
+                    {r.origenCodigo && <span className="block text-[7.2px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
                   </td>
-                  <td className="px-2 py-1.5"><TipoChip tipo={r.tipo} /></td>
-                  <td className="px-2 py-1.5" style={cChar}>
+                  <td className={td}>{mini(<TipoChip tipo={r.tipo} />)}</td>
+                  <td className={`${td} break-words`} style={cChar}>
                     {sedeNombre(data.sedes, r.sedeId)}
-                    <span className="block text-[10px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
+                    <span className="block text-[8px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
                   </td>
-                  <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 320 }}>
+                  <td className={`${td} break-words`} style={cChar}>
                     {r.titulo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
-                    {r.cierre === "paliativo" && <span className="text-[9px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
-                    {r.lineas?.length > 0 && (
-                      <span className="inline-flex items-center gap-1 mt-0.5 text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded"
-                        style={{ background: `${TIPO_SERVICIO_COLOR}1A`, color: TIPO_SERVICIO_COLOR }}
-                        title={r.lineas.map((l) => `${l.tipo}: ${l.detalle}`).join("\n")}>
-                        Servicio{r.lineas.length > 1 ? ` ×${r.lineas.length}` : ""}
-                        {esAdmin && r.lineas.some((l) => l.estado === "por_valorar") ? " · por valorar" : ""}
-                      </span>
-                    )}
+                    {r.cierre === "paliativo" && <span className="text-[7.2px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
                   </td>
-                  <td className="px-2 py-1.5">
-                    {r.criticidad && CRITICIDAD[r.criticidad] ? <Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip> : <span style={cSlate}>—</span>}
+                  <td className={td}>
+                    {r.criticidad && CRITICIDAD[r.criticidad] ? mini(<Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip>) : <span style={cSlate}>—</span>}
                   </td>
-                  <td className="px-2 py-1.5 whitespace-nowrap" style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
+                  <td className={`${td} break-words`} style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
                     {r.fProg || "—"}
-                    {atrasada(r) && <span className="block text-[9px]">{diasAtraso(r)} día(s) de atraso</span>}
+                    {atrasada(r) && <span className="block text-[7.2px]">{diasAtraso(r)} día(s) de atraso</span>}
                   </td>
-                  <td className="px-2 py-1.5"><EstadoChip estado={r.estado} motivo={r.motivoEspera} /></td>
-                  {esAdmin && (
-                    <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                  <td className={td}>{mini(<EstadoChip estado={r.estado} motivo={r.motivoEspera} />)}</td>
+                  <td className={td}>
+                    {r.lineas?.length > 0 ? (
+                      <span className="inline-flex flex-col leading-tight" title={r.lineas.map((l) => `${l.tipo}: ${l.detalle}`).join("\n")}>
+                        <span className="text-[8px] font-bold uppercase tracking-wide" style={{ color: TIPO_SERVICIO_COLOR }}>Servicio{r.lineas.length > 1 ? ` ×${r.lineas.length}` : ""}</span>
+                        {esAdmin && r.lineas.some((l) => l.estado === "por_valorar") && <span className="text-[7.2px]" style={{ color: COLORS.ambar }}>por valorar</span>}
+                      </span>
+                    ) : <span style={cSlate}>—</span>}
+                  </td>
+                  {verValor && (
+                    <td className={`${td} text-right`}>
                       {r.valor > 0 ? <b style={cOrange}>{money(r.valor)}</b> : <span style={cSlate}>—</span>}
-                      {(r.desglose?.total > 0 || valorLineas({ serviciosReq: r.lineas }) > 0) && (
-                        <span className="block text-[9px]" style={cSlate}>
-                          {[r.desglose?.total > 0 && `materiales ${money(r.desglose.total)}`, valorLineas({ serviciosReq: r.lineas }) > 0 && `servicios ${money(valorLineas({ serviciosReq: r.lineas }))}`].filter(Boolean).join(" · ")}
+                      {(r.desglose?.total > 0 || r.valorServ > 0) && (
+                        <span className="block text-[7.2px]" style={cSlate}>
+                          {[r.desglose?.total > 0 && `mat. ${money(r.desglose.total)}`, r.valorServ > 0 && `serv. ${money(r.valorServ)}`].filter(Boolean).join(" · ")}
                         </span>
                       )}
                     </td>
                   )}
-                  <td className="px-2 py-1.5 whitespace-nowrap text-right">
-                    <div className="flex items-center gap-2 justify-end">
-                      {r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan)) : (
+                  <td className={td} title={r.raw?.comentarioCalif || undefined}>
+                    {ce === "na" ? <span style={cSlate}>—</span>
+                      : esCliente ? (
+                        <Estrellas valor={r.calif} size={11}
+                          onChange={(n) => onActualizarSolicitud?.(r.id, { calificacion: n, comentarioCalif: r.raw?.comentarioCalif || "" })} />
+                      ) : ce === "pend" ? mini(<Chip color={COLORS.ambar}>Pendiente</Chip>)
+                      : <Estrellas valor={r.calif} size={10} readOnly />}
+                  </td>
+                  <td className={`${td} whitespace-nowrap`} style={cChar}>{fmtTiempo(r.mtta)}</td>
+                  <td className={`${td} whitespace-nowrap`} style={cChar}>{fmtTiempo(r.mttr)}</td>
+                  <td className={`${td} text-right`}>
+                    <div className="flex items-center gap-1.5 justify-end flex-wrap">
+                      {esCliente ? (
+                        accion(ce === "pend" ? "Calificar" : "Ver", ce === "pend" ? COLORS.orange : COLORS.charcoal, () => setVerSol(r.id))
+                      ) : r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan)) : (
                         <>
                           {/* Sin programar: se agenda o se planifican sus materiales y servicios, como en Programación */}
                           {sinProgramar && (
@@ -9329,11 +9412,14 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {visibles.length > 0 && (
             <tfoot>
               <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={7} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>
+                <td colSpan={8} className="px-1.5 py-1 text-[8.8px] font-semibold" style={cChar}>
                   {visibles.length} actividad(es)
                   {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
                 </td>
-                {esAdmin && <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalVisible)}</td>}
+                {verValor && <td className="px-1.5 py-1 text-right font-bold" style={cOrange}>{money(totalVisible)}</td>}
+                <td />
+                <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttaProm)}</td>
+                <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttrProm)}</td>
                 <td />
               </tr>
             </tfoot>
@@ -9351,6 +9437,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
             data={data} acciones={acciones} rol={esAdmin ? "admin" : "tecnico"} permitirReasignar={esAdmin} abiertoInicial onCompletada={() => setAbrir(null)} />
         </Modal>
       )}
+      {solVista && (
+        <Modal title={solVista.codigo} onClose={() => setVerSol(null)} wide>
+          <TarjetaSolicitudMia s={solVista} data={data}
+            onCalificar={(patch) => onActualizarSolicitud?.(solVista.id, patch)}
+            onActualizar={(patch) => onActualizarSolicitud?.(solVista.id, patch)} />
+        </Modal>
+      )}
       {planificar && <ModalPlanificar data={data} acciones={acciones} solicitudId={planificar} supervisor={esAdmin} onClose={() => setPlanificar(null)} />}
       {pendienteProg && (
         <Modal title="Programar actividad" onClose={() => setProgramar(null)}>
@@ -9366,7 +9459,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     </div>
   );
 }
-
 
 /* ============================================================================
    REINICIO DE DATOS  ·  para ciclos de prueba
