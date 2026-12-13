@@ -5056,7 +5056,6 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
     { id: "programacion", label: "Programación", icon: <CalendarDays size={14} /> },
     { id: "planual", label: "Plan anual", icon: <CalendarDays size={14} /> },
     { id: "solicitudes", label: "Solicitudes", icon: <ClipboardList size={14} /> },
-    { id: "reportes", label: "Reportes", icon: <Download size={14} /> },
   ];
 
   return (
@@ -5100,7 +5099,6 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
 
       {tab === "planual" && <VistaPlanAnual data={data} sedes={misSedes} />}
 
-      {tab === "reportes" && <VistaReportes data={data} sedes={misSedes} user={user} />}
 
       {ubicDirecta && (
         <Modal title="Reportar novedad" onClose={() => setUbicDirecta(null)} wide>
@@ -6693,7 +6691,6 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
     { id: "planual", label: "Plan anual", icon: <CalendarDays size={14} /> },
     { id: "monitoreo", label: "Monitoreo", icon: <BarChart3 size={14} /> },
     { id: "bodega", label: "Bodega", icon: <Layers size={14} /> },
-    { id: "reportes", label: "Reportes", icon: <Download size={14} /> },
   ];
 
   // El técnico adelanta una actividad pendiente y queda asignada a él
@@ -6789,7 +6786,6 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
       )}
       {tab === "planual" && <VistaPlanAnual data={data} sedes={misSedes} />}
       {tab === "monitoreo" && <VistaMonitoreo data={{ ...data, sedes: misSedes }} />}
-      {tab === "reportes" && <VistaReportes data={data} sedes={misSedes} user={user} />}
 
       {tab === "programacion" && (
         <PanelProgramacion data={data} sedes={misSedes} pendientes={pendientes} onActivar={setActivar}
@@ -8893,7 +8889,8 @@ const msDeRegistro = (f) => {
   return m ? aMs(`${m[3]}-${m[2]}-${m[1]}`, m[4]) : null;
 };
 // Anotaciones de la bitácora que cuentan como "se hizo algo" en la orden
-const ETIQUETAS_ATENCION = ["Inicio", "Avance", "Planificar", "Requiere material", "Requiere servicio", "Reprogramada",
+// La reprogramación no cuenta: puede hacerse antes de iniciar la orden (cambiar de fecha no es atenderla)
+const ETIQUETAS_ATENCION = ["Inicio", "Avance", "Planificar", "Requiere material", "Requiere servicio",
   "Reparación paliativa", "En espera", "Tarea larga", "Material usado", "Compra", "Resolución", "Finalizada"];
 function tiemposOrden(o, tipo) {
   const reg = leerRegistro(o.observaciones).filter((e) => !e.anterior && e.fecha);
@@ -8996,7 +8993,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
         fSol: o.createdAt || "", fProg: o.fechaProgramada || "", estado: o.estado, motivoEspera: o.motivoEspera,
         valor: v.total + valorLineas(o), valorServ: valorLineas(o), desglose: v, cierre: o.cierre, lineas: lineasDe(o),
-        calif: 0, ...tiemposOrden(o, "preventivo"), raw: o,
+        calif: 0, mtta: null, mttr: null, raw: o,    // MTTA y MTTR son solo de las correctivas
       });
     });
     if (esAdmin) {
@@ -9104,8 +9101,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
   const mttaProm = promedioMs(visibles.map((r) => r.mtta));
   const mttrProm = promedioMs(visibles.map((r) => r.mttr));
-  const nMtta = visibles.filter((r) => r.mtta != null).length;
-  const nMttr = visibles.filter((r) => r.mttr != null).length;
   const pendCalif = visibles.filter((r) => califEstado(r) === "pend").length;
 
   const descargar = (blob, nombre) => {
@@ -9131,7 +9126,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       ].filter(Boolean).join(" · ");
       const html = construirReporteHTML(items, data, {
         titulo: "Actividades", subtitulo: filtros, emitido: `${fmtDate(new Date())} ${fmtHora(new Date())}`,
-      }, { valorDe: (a) => valores.get(a.id) || 0 });
+      }, { valorDe: (a) => valores.get(a.id) || 0, sinValores: !verValor });
       descargar(await generarPDF(html, { onProgreso: setPdf }), `actividades-${fmtDate(new Date())}.pdf`);
     } catch (e) { console.error("[pdf]", e); } finally { setPdf(""); }
   };
@@ -9228,13 +9223,17 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {esCliente ? "Tus solicitudes en una sola tabla. " : "Preventivos y correctivos en una sola tabla; el servicio es un adicional dentro de la orden. "}
           Elige tarjetas para acotar por sede, tipo y fechas, y filtra desde cada encabezado.
         </p>
-        {(esAdmin || esCliente) && (
-          <button type="button" onClick={descargarPDF} disabled={!visibles.some((r) => r.raw) || !!pdf}
-            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
-            style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-            <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
-          </button>
-        )}
+        <button type="button" onClick={descargarPDF} disabled={!visibles.some((r) => r.raw) || !!pdf}
+          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
+          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+          <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
+        </button>
+        <button type="button" onClick={() => exportarActividadesCSV(visibles.filter((r) => r.raw), data, { conValores: verValor })}
+          disabled={!visibles.some((r) => r.raw)}
+          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
+          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+          <FileText size={13} /> Excel (CSV)
+        </button>
         {esAdmin && (
           <button type="button" onClick={() => novedad.setNuevo(true)}
             className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white"
@@ -9249,7 +9248,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         </div>
       )}
 
-      {/* Tarjetas: sede | tipo y servicio | fechas | indicadores (separadas; en el celular cada grupo ocupa su fila) */}
+      {/* Tarjetas: sede | tipo y servicio | fechas (separadas; en el celular cada grupo ocupa su fila) */}
       <div className="flex flex-wrap gap-y-2 items-stretch">
         {sedesAlcance.length > 1 && (
           <div className={grupo} style={bLine}>
@@ -9285,16 +9284,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               Incluir abiertas anteriores y sin fecha
             </label>
           </div>
-        </div>
-        <div className="flex gap-1.5 flex-wrap items-stretch">
-          {[["MTTA", "Atención", mttaProm, nMtta], ["MTTR", "Reparación", mttrProm, nMttr]].map(([sigla, nombre, valor, n]) => (
-            <div key={sigla} className="text-left rounded-md px-2 py-1 border bg-white" style={{ borderColor: COLORS.line }}
-              title={sigla === "MTTA" ? "Tiempo medio de atención: desde que se creó la orden hasta lo primero que se hizo en ella"
-                : "Tiempo medio de reparación: desde que se creó la orden hasta que se finalizó (definitiva o paliativa)"}>
-              <p className="text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap" style={cSlate}>{sigla} · {nombre}</p>
-              <p className="text-xs font-bold whitespace-nowrap" style={cChar}>{fmtTiempo(valor)}<span className="ml-1 text-[9px] font-normal" style={cSlate}>· {n}</span></p>
-            </div>
-          ))}
         </div>
       </div>
 
@@ -11547,34 +11536,36 @@ function InventarioBodega({ data, persist, sedes, editable }) {
 }
 
 /* ============================================================================
-   15e. EXPORTACIÓN CSV (se usa desde Reportes)
+   15e. EXPORTACIÓN A EXCEL (CSV) desde la tabla de Actividades
    ========================================================================= */
 
-/* Exporta a CSV las actividades de un reporte. Formato simple de tabla,
-   una fila por tarea. */
-function exportarCSV(filas, data) {
+/* Exporta a CSV lo que muestra la tabla (ya filtrado): una fila por orden.
+   Con conValores = false (técnico) no sale ninguna cifra de costo. */
+function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
   const cols = [
-    "Tipo", "Codigo", "Tarea", "Sede", "Ubicacion", "Categoria",
-    "Fecha solicitud", "Fecha cierre", "Hora cierre", "Tiempo respuesta (dias)",
-    "Responsable", "Solicitante", "Costo USD", "Calificacion", "Observaciones", "Resolucion",
+    "Tipo", "Codigo", "Descripcion", "Sede", "Ubicacion", "Criticidad", "Estado",
+    "Fecha solicitud", "Fecha programada", "Fecha cierre", "Hora cierre", "Responsable", "Solicitante", "Servicios",
+    ...(conValores ? ["Valor materiales USD", "Valor servicios USD", "Valor total USD"] : []),
+    "Calificacion", "Comentario calificacion", "MTTA (h)", "MTTR (h)", "Observaciones", "Resolucion",
   ];
   const esc = (v) => {
     const t = String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
     return /[",;]/.test(t) ? `"${t}"` : t;
   };
-
-  const filasCsv = filas.map((h) => {
-    const esServ = h.tipo === "servicio";
-    const costo = esServ ? costoServicio(h) : costoConsumos(h);
-    const resp = h.tipo === "correctivo" && h.fecha && h.fechaCompletada
-      ? (horasEntre(h.fecha, h.hora, h.fechaCompletada, h.horaCompletada) / 24).toFixed(2) : "";
+  const horas = (ms) => (ms == null ? "" : (ms / 3600000).toFixed(2));
+  const filasCsv = filas.map((r) => {
+    const o = r.raw || {};
+    const servicios = (r.lineas || []).map((l) => `${l.tipo}: ${l.detalle} x ${l.cantidad} ${l.unidad}${conValores && l.costo != null ? ` = ${totalLinea(l).toFixed(2)}` : ""}`).join(" | ");
     return [
-      tipoMeta(h.tipo).label, h.codigo, h.tarea,
-      sedeNombre(data.sedes, h.sedeId), ubicacionTexto(data.sedes, h), h.categoria || "",
-      h.fecha || "", h.fechaCompletada || "", h.horaCompletada || "", resp,
-      esServ ? (h.proveedor || "") : usuarioNombre(data.usuarios, h.tecnicoId),
-      h.solicitanteId ? usuarioNombre(data.usuarios, h.solicitanteId) : "",
-      costo.toFixed(2), h.calificacion || "", h.observaciones || "", h.resolucion || "",
+      tipoMeta(r.tipo).label, r.codigo, r.titulo,
+      sedeNombre(data.sedes, r.sedeId), r.ubicacion, r.criticidad ? (CRITICIDAD[r.criticidad]?.label || r.criticidad) : "",
+      ESTADOS[r.estado]?.label || r.estado,
+      r.fSol || "", r.fProg || "", o.fechaCompletada || "", o.horaCompletada || "",
+      r.tecnicoId ? usuarioNombre(data.usuarios, r.tecnicoId) : "",
+      o.solicitanteId ? usuarioNombre(data.usuarios, o.solicitanteId) : "",
+      servicios,
+      ...(conValores ? [(r.desglose?.total || 0).toFixed(2), (r.valorServ || 0).toFixed(2), (r.valor || 0).toFixed(2)] : []),
+      r.calif || "", o.comentarioCalif || "", horas(r.mtta), horas(r.mttr), o.observaciones || "", o.resolucion || "",
     ].map(esc).join(",");
   });
 
@@ -11583,7 +11574,7 @@ function exportarCSV(filas, data) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = `reporte-mantenimiento-${fmtDate(new Date())}.csv`;
+  a.download = `actividades-${fmtDate(new Date())}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -12194,18 +12185,6 @@ ${seccionesSede}
    15f. REPORTES · Impresión de órdenes de trabajo en A4
    ========================================================================= */
 
-/* Reúne órdenes, solicitudes y servicios en una lista única para el reporte,
-   sin importar su estado (a diferencia del histórico, que solo trae cerradas). */
-function actividadesReporte(data, sedeIds) {
-  const dentro = (x) => sedeIds.includes(x.sedeId);
-  const pre = (data.ordenes || []).filter(dentro).map((o) => ({ ...o, tipo: "preventivo" }));
-  const cor = (data.solicitudes || []).filter((s) => dentro(s) && s.estado !== "pendiente")
-    .map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion }));
-  const srv = (data.servicios || []).filter(dentro)
-    .map((s) => ({ ...s, tipo: "servicio", tarea: tituloServicio(s), fechaProgramada: s.fecha }));
-  return [...pre, ...cor, ...srv];
-}
-
 /* Tiempo a mostrar: real si ya cerró, estimado si aún no. */
 function tiempoActividad(a) {
   if (a.tipo === "servicio") return { txt: "Según proveedor", real: false };
@@ -12412,29 +12391,6 @@ async function generarPDF(html, { onProgreso } = {}) {
   }
 }
 
-/* Compartir el PDF por WhatsApp, correo o lo que ofrezca el dispositivo.
-   En móvil usa el menú nativo; en escritorio, donde no existe, lo descarga. */
-async function compartirPDF(blob, nombre) {
-  const archivo = new File([blob], nombre, { type: "application/pdf" });
-
-  if (navigator.canShare?.({ files: [archivo] })) {
-    try {
-      await navigator.share({ files: [archivo], title: nombre });
-      return "compartido";
-    } catch (e) {
-      if (e?.name === "AbortError") return "cancelado";   // el usuario cerró el menú
-      console.error("[compartir]", e);
-    }
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = nombre;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  return "descargado";
-}
-
 /* Reporte de monitoreo: una sección por sede (cada una arranca en su hoja),
    con las variables completas por ubicación y plan, y los meses agrupados o
    desplegados según lo que el usuario dejó abierto en pantalla. */
@@ -12544,9 +12500,10 @@ const FOTOS_CSS = `.fotos{display:grid;gap:6px}
 .fotos img{display:block;max-width:100%;width:auto;height:auto}
 .fotos figcaption{font-size:6.8pt;color:#8D939B;margin-top:2px;text-align:center}`;
 
-function construirReporteHTML(items, data, meta, { valorDe } = {}) {
-  // Valor de cada orden: por defecto lo consumido; la tabla de Actividades pasa el valor total
-  const costoActividad = valorDe || costoActividadBase;
+function construirReporteHTML(items, data, meta, { valorDe, sinValores = false } = {}) {
+  // Valor de cada orden: por defecto lo consumido; la tabla de Actividades pasa el valor total.
+  // sinValores (técnico): ninguna cifra de costo
+  const costoActividad = sinValores ? () => 0 : (valorDe || costoActividadBase);
   const esc = (v) => String(v ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
   const filas = items.map((a, i) => {
@@ -12570,9 +12527,9 @@ function construirReporteHTML(items, data, meta, { valorDe } = {}) {
     const costo = costoActividad(a);
     const linea = (k, v) => v ? `<div class="dl"><span>${k}</span><b>${esc(v)}</b></div>` : "";
     const consumos = (a.consumos || []).map((c) =>
-      `<tr><td>${esc(c.nombre)}</td><td class="c">${c.cantidad} ${esc(c.unidad)}</td><td class="r">${money(c.cantidad * c.costoUnitario)}</td></tr>`).join("");
+      `<tr><td>${esc(c.nombre)}</td><td class="c">${c.cantidad} ${esc(c.unidad)}</td>${sinValores ? "" : `<td class="r">${money(c.cantidad * c.costoUnitario)}</td>`}</tr>`).join("");
     const materiales = (a.materiales || []).map((m) =>
-      `<tr><td>${esc(m.nombre)}</td><td class="c">${m.cantidad} ${esc(m.unidad)}</td><td class="r">${money(m.cantidad * m.costoUnitario)}</td></tr>`).join("");
+      `<tr><td>${esc(m.nombre)}</td><td class="c">${m.cantidad} ${esc(m.unidad)}</td>${sinValores ? "" : `<td class="r">${money(m.cantidad * m.costoUnitario)}</td>`}</tr>`).join("");
 
     return `<div class="det">
       <div class="det-h">
@@ -12740,264 +12697,6 @@ function descargarHTML(html, nombre) {
   a.href = url; a.download = nombre;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   URL.revokeObjectURL(url);
-}
-
-const PRESETS = {
-  hoy_plan: { label: "Trabajo de hoy", desc: "Programado para hoy" },
-  hoy_hecho: { label: "Ejecutado hoy", desc: "Cerrado hoy" },
-  semana: { label: "Esta semana", desc: "Programado en los próximos 7 días" },
-  libre: { label: "Rango libre", desc: "Rango de fechas definido" },
-};
-
-function VistaReportes({ data, sedes, user }) {
-  const hoy = fmtDate(new Date());
-  const [preset, setPreset] = useState("hoy_plan");
-  const [desde, setDesde] = useState(hoy);
-  const [hasta, setHasta] = useState(hoy);
-  const [fSede, setFSede] = useState("todas");
-  const [fTecnico, setFTecnico] = useState("todos");
-  const [fTipo, setFTipo] = useState("todos");
-  const [q, setQ] = useState("");
-  const [sel, setSel] = useState(null);           // null = todas las filtradas
-  const sedeIds = sedes.map((s) => s.id);
-
-  const todas = useMemo(() => actividadesReporte(data, sedeIds), [data, sedeIds.join(",")]);
-
-  const rango = useMemo(() => {
-    if (preset === "semana") {
-      const f = new Date(); f.setDate(f.getDate() + 7);
-      return { d: hoy, h: fmtDate(f), campo: "fechaProgramada" };
-    }
-    if (preset === "hoy_hecho") return { d: hoy, h: hoy, campo: "fechaCompletada" };
-    if (preset === "hoy_plan") return { d: hoy, h: hoy, campo: "fechaProgramada" };
-    return { d: desde, h: hasta, campo: "fechaProgramada" };
-  }, [preset, desde, hasta, hoy]);
-
-  const filtradas = todas.filter((a) => {
-    if (q.trim()) {
-      const t = q.trim().toLowerCase();
-      const hit = (a.codigo || "").toLowerCase().includes(t) || (a.tarea || "").toLowerCase().includes(t);
-      if (!hit) return false;
-      return true;   // al buscar por código se ignora el rango de fechas
-    }
-    const f = a[rango.campo] || "";
-    if (!f || f < rango.d || f > rango.h) return false;
-    if (fSede !== "todas" && a.sedeId !== fSede) return false;
-    if (fTecnico !== "todos" && a.tecnicoId !== fTecnico) return false;
-    if (fTipo !== "todos" && a.tipo !== fTipo) return false;
-    return true;
-  }).sort((a, b) => (a.fechaProgramada || "").localeCompare(b.fechaProgramada || "") || (a.codigo || "").localeCompare(b.codigo || ""));
-
-  const marcadas = sel === null ? filtradas : filtradas.filter((a) => sel.includes(a.id));
-  const alternar = (id) => {
-    const base = sel === null ? filtradas.map((x) => x.id) : sel;
-    setSel(base.includes(id) ? base.filter((x) => x !== id) : [...base, id]);
-  };
-  const todasMarcadas = sel === null || marcadas.length === filtradas.length;
-
-  const meta = {
-    titulo: q.trim() ? `Orden de trabajo · ${q.trim().toUpperCase()}`
-      : preset === "hoy_hecho" ? "Reporte de trabajo ejecutado" : "Programa de trabajo",
-    subtitulo: [
-      q.trim() ? `Búsqueda: ${q.trim()}` : `${PRESETS[preset].desc}: ${rango.d}${rango.h !== rango.d ? ` a ${rango.h}` : ""}`,
-      fSede !== "todas" ? sedeNombre(data.sedes, fSede) : `${sedes.length} sede(s)`,
-      fTecnico !== "todos" ? usuarioNombre(data.usuarios, fTecnico) : null,
-    ].filter(Boolean).join(" · "),
-    emitido: `${hoy} ${fmtHora(new Date())}`,
-  };
-
-  const generar = () => construirReporteHTML(marcadas, data, meta);
-
-  const [generando, setGenerando] = useState(false);
-  const [progreso, setProgreso] = useState("");
-  const [avisoPDF, setAvisoPDF] = useState("");
-
-  /* El PDF puede tardar unos segundos si hay muchas fotos, así que se avisa
-     del avance en el propio botón en vez de dejar la pantalla congelada. */
-  const hacerPDF = async (accion) => {
-    setGenerando(true);
-    setAvisoPDF("");
-    setProgreso("Preparando…");
-    try {
-      const blob = await generarPDF(generar(), { onProgreso: setProgreso });
-      const nombre = `parte-trabajo-${hoy}.pdf`;
-      if (accion === "compartir") {
-        const via = await compartirPDF(blob, nombre);
-        setAvisoPDF(
-          via === "compartido" ? "Reporte compartido."
-          : via === "cancelado" ? ""
-          : "Tu dispositivo no permite compartir archivos, así que se descargó el PDF."
-        );
-      } else {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url; a.download = nombre;
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        setAvisoPDF(`Descargado ${nombre}`);
-      }
-    } catch (e) {
-      console.error("[pdf]", e);
-      setAvisoPDF("No se pudo generar el PDF. Intenta con menos órdenes seleccionadas.");
-    } finally {
-      setGenerando(false);
-      setProgreso("");
-      setTimeout(() => setAvisoPDF(""), 6000);
-    }
-  };
-  const tecnicos = data.usuarios.filter((u) => u.rol === "tecnico");
-
-  return (
-    <div className="mt-4">
-      <p className="text-xs mb-3" style={cSlate}>
-        Arma el parte de trabajo: elige el alcance, marca las órdenes y descarga el PDF en A4 para imprimir o compartir.
-      </p>
-
-      {/* Alcance rápido */}
-      <div className="flex gap-1.5 mb-3 flex-wrap">
-        {Object.entries(PRESETS).map(([k, p]) => (
-          <button key={k} onClick={() => { setPreset(k); setQ(""); setSel(null); }}
-            className="text-xs font-semibold px-3 py-2 rounded-md border"
-            style={{
-              background: preset === k && !q.trim() ? COLORS.charcoal : "white",
-              color: preset === k && !q.trim() ? "white" : COLORS.slate,
-              borderColor: preset === k && !q.trim() ? COLORS.charcoal : COLORS.line,
-            }}>
-            {p.label}
-          </button>
-        ))}
-      </div>
-
-      {preset === "libre" && !q.trim() && (
-        <div className="grid grid-cols-2 gap-2 mb-3">
-          <Field label="Desde"><input type="date" value={desde} onChange={(e) => { setDesde(e.target.value); setSel(null); }}
-            className="w-full border rounded-md px-2 py-2 text-sm" style={inputStyle} /></Field>
-          <Field label="Hasta"><input type="date" value={hasta} onChange={(e) => { setHasta(e.target.value); setSel(null); }}
-            className="w-full border rounded-md px-2 py-2 text-sm" style={inputStyle} /></Field>
-        </div>
-      )}
-
-      {/* Filtros finos */}
-      <div className="flex gap-2 mb-3 flex-wrap">
-        <input value={q} onChange={(e) => { setQ(e.target.value); setSel(null); }}
-          placeholder="O busca una orden puntual: OT-0003, SOL-0002…"
-          className="flex-1 min-w-44 border rounded-md px-3 py-2 text-sm outline-none" style={inputStyle} />
-        <select value={fTipo} onChange={(e) => { setFTipo(e.target.value); setSel(null); }} className="border rounded-md px-2 py-2 text-sm bg-white" style={inputStyle}>
-          <option value="todos">Todo tipo</option>
-          <option value="preventivo">Preventivos</option>
-          <option value="correctivo">Correctivos</option>
-          <option value="servicio">Servicios</option>
-        </select>
-        {sedes.length > 1 && (
-          <select value={fSede} onChange={(e) => { setFSede(e.target.value); setSel(null); }} className="border rounded-md px-2 py-2 text-sm bg-white" style={inputStyle}>
-            <option value="todas">Todas las sedes</option>
-            {sedes.map((s) => <option key={s.id} value={s.id}>{s.nombre}</option>)}
-          </select>
-        )}
-        <select value={fTecnico} onChange={(e) => { setFTecnico(e.target.value); setSel(null); }} className="border rounded-md px-2 py-2 text-sm bg-white" style={inputStyle}>
-          <option value="todos">Todos los responsables</option>
-          {tecnicos.map((t) => <option key={t.id} value={t.id}>{t.nombre}</option>)}
-        </select>
-      </div>
-
-      {/* Acciones */}
-      <div className="flex items-center gap-2 mb-3 flex-wrap">
-        <button onClick={() => hacerPDF("compartir")} disabled={marcadas.length === 0 || generando}
-          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-md text-white disabled:opacity-40"
-          style={{ background: COLORS.orange }}>
-          <Send size={13} /> {generando ? (progreso || "Generando…") : "Compartir PDF"}
-        </button>
-        <button onClick={() => hacerPDF("descargar")} disabled={marcadas.length === 0 || generando}
-          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-md border disabled:opacity-40"
-          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-          <Download size={13} /> Descargar PDF
-        </button>
-        {/* Lo que antes exportaba el Histórico: las mismas órdenes en tabla para Excel */}
-        <button onClick={() => exportarCSV(marcadas, data)} disabled={marcadas.length === 0}
-          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-md border disabled:opacity-40"
-          style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-          <FileText size={13} /> Excel (CSV)
-        </button>
-        <span className="text-[11px]" style={cSlate}>
-          {marcadas.length} de {filtradas.length} orden(es) en el reporte
-        </span>
-      </div>
-
-      {avisoPDF && (
-        <p className="text-[11px] rounded-md px-3 py-2 mb-3"
-          style={{ background: `${COLORS.verde}15`, color: COLORS.charcoal }}>
-          {avisoPDF}
-        </p>
-      )}
-
-      {/* Selección */}
-      <div className="border rounded-md overflow-x-auto" style={cardStyle}>
-        <table className="w-full border-collapse" style={{ minWidth: 620 }}>
-          <thead>
-            <tr style={{ background: COLORS.charcoal }}>
-              <th className="px-2.5 py-2 w-8">
-                <input type="checkbox" checked={todasMarcadas}
-                  onChange={() => setSel(todasMarcadas ? [] : null)} />
-              </th>
-              {["Orden", "Sede", "Descripción del trabajo", "Programada", "Tiempo", "Costo", "Responsable", "Estado"].map((h) => (
-                <th key={h} className="text-left text-[10px] font-semibold uppercase tracking-wide px-2.5 py-2 whitespace-nowrap" style={{ color: "white" }}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {filtradas.map((a, i) => {
-              const marcada = sel === null || sel.includes(a.id);
-              const t = tiempoActividad(a);
-              const costo = a.tipo === "servicio" ? costoServicio(a) : costoConsumos(a);
-              return (
-                <tr key={a.id} style={{ background: i % 2 ? COLORS.paper : "white", borderTop: `1px solid ${COLORS.line}`, opacity: marcada ? 1 : .45 }}>
-                  <td className="px-2.5 py-2"><input type="checkbox" checked={marcada} onChange={() => alternar(a.id)} /></td>
-                  <td className="px-2.5 py-2 text-xs">
-                    <span className="font-bold" style={cChar}>{a.codigo}</span>
-                    <span className="block"><Chip color={tipoMeta(a.tipo).color}>{tipoMeta(a.tipo).label}</Chip></span>
-                  </td>
-                  <td className="px-2.5 py-2 text-xs" style={cSlate}>{sedeNombre(data.sedes, a.sedeId)}</td>
-                  <td className="px-2.5 py-2 text-xs" style={cChar}>
-                    {a.tarea}
-                    <span className="block text-[10px]" style={cSlate}>{ubicacionTexto(data.sedes, a)}</span>
-                  </td>
-                  <td className="px-2.5 py-2 text-xs whitespace-nowrap" style={cSlate}>
-                    {a.fechaProgramada || "—"}
-                    {a.fechaCompletada && <span className="block text-[10px]" style={{ color: COLORS.verde }}>fin: {a.fechaCompletada}</span>}
-                  </td>
-                  <td className="px-2.5 py-2 text-xs whitespace-nowrap" style={cSlate}>
-                    {t.txt}<span className="block text-[10px]">{t.real ? "real" : "estimado"}</span>
-                  </td>
-                  <td className="px-2.5 py-2 text-xs whitespace-nowrap font-semibold" style={costo > 0 ? cOrange : cSlate}>
-                    {costo > 0 ? money(costo) : "—"}
-                  </td>
-                  <td className="px-2.5 py-2 text-xs" style={cSlate}>
-                    {a.tipo === "servicio" ? (a.proveedor || "—") : usuarioNombre(data.usuarios, a.tecnicoId)}
-                  </td>
-                  <td className="px-2.5 py-2">
-                    <span className="flex items-center gap-1.5">
-                      <EstadoChip estado={a.estado} />
-                      <BotonDetalle item={a} size={13} />
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-            {filtradas.length === 0 && (
-              <tr><td colSpan={9} className="px-3 py-6 text-sm text-center" style={cSlate}>
-                {q.trim() ? `Sin resultados para “${q}”.` : "No hay órdenes en este rango. Prueba otro alcance."}
-              </td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <p className="text-[10px] mt-2" style={cSlate}>
-        El reporte incluye el resumen en tabla y el desglose de cada orden, con espacio para firmas.
-        En el diálogo de impresión elige “Guardar como PDF” para compartirlo.
-      </p>
-    </div>
-  );
 }
 
 /* ============================================================================
@@ -13489,7 +13188,6 @@ function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
     { id: "bodega", label: "Bodega", icon: <Layers size={14} /> },
     { id: "servicios", label: "Servicios", icon: <Wrench size={14} /> },
     { id: "presupuesto", label: "Presupuesto", icon: <Wallet size={14} /> },
-    { id: "reportes", label: "Reportes", icon: <Download size={14} /> },
     { id: "config", label: "Configuración", icon: <Users size={14} /> },
   ];
 
@@ -13510,7 +13208,6 @@ function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
       {tab === "monitoreo" && <VistaMonitoreo data={data} />}
       {tab === "bodega" && <VistaBodega key={focoProg?.ts || 0} data={data} persist={persist} sedes={data.sedes} editable user={user} foco={focoProg} />}
       {tab === "servicios" && <VistaServicios data={data} persist={persist} user={user} />}
-      {tab === "reportes" && <VistaReportes data={data} sedes={data.sedes} user={user} />}
       {tab === "config" && <AdminConfiguracion data={data} persist={persist} setPlanModal={setPlanModal} />}
 
       {planModal && (
