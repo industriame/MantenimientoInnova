@@ -12637,7 +12637,10 @@ ${FOTOS_CSS}
 .det .top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
 .det .sol{font-size:11pt}.det .sol b{font-size:12pt}
 .det .tipo{font-size:9pt}
-.det .estado{color:#fff;font-weight:bold;font-size:8.5pt;padding:3px 12px;min-width:80px;text-align:center}
+.det .estado{color:#fff;font-weight:bold;font-size:8.5pt;padding:0 12px;min-width:90px;height:22px;line-height:22px;text-align:center}
+.det .tipo .tag{display:inline-block;height:20px;line-height:20px;padding:0 10px;text-align:center;vertical-align:middle}
+.hdr .ise img{max-height:34px;display:block}
+.hdr .ise span{display:block;font-size:8.5pt;color:#787D85;margin:2px 0 6px}
 .det .sede-fila{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px;border-bottom:1px solid #E3E0D8;padding-bottom:4px}
 .det .sede{font-size:11pt}.det .arbol{color:#787D85;font-size:8pt}
 .det .cols{display:grid;grid-template-columns:1.15fr 1fr;gap:6px;align-items:start}
@@ -12654,8 +12657,8 @@ ${FOTOS_CSS}
 .det .mat td.c{width:22%;white-space:nowrap}.det .mat td.r{width:20%;text-align:right;white-space:nowrap}
 </style></head><body>
 <div class="hdr">
-  <div><h1>${esc(meta.titulo)}</h1><p class="sub">${esc(meta.subtitulo)}</p></div>
-  <div class="marca"><img src="${LOGO_REPORTE}" alt="Innova Schools"><br><b>IndustriaMe</b>Gestión de mantenimiento<br>${esc(meta.emitido)}</div>
+  <div><div class="ise"><img src="${LOGO_ISE}" alt="IndustriaMe"><span>Gestión de mantenimiento</span></div><h1>${esc(meta.titulo)}</h1><p class="sub">${esc(meta.subtitulo)}</p></div>
+  <div class="marca"><img src="${LOGO_REPORTE}" alt="Innova Schools"><br>${esc(meta.emitido)}</div>
 </div>
 
 <div class="resumen">
