@@ -1929,10 +1929,10 @@ function Estrellas({ valor = 0, onChange, size = 20, readOnly }) {
    Un solo paso: el solicitante elige las estrellas, escribe su comentario
    (opcional) y toca "Enviar calificación". Nada se guarda hasta enviar. Una
    vez enviada se muestra el resumen, con la opción de editarla. */
-function BloqueCalificacion({ solicitud, onCalificar }) {
+function BloqueCalificacion({ solicitud, onCalificar, estrellasIniciales = 0 }) {
   const calificada = solicitud.calificacion > 0;
-  const [editando, setEditando] = useState(!calificada);
-  const [estrellas, setEstrellas] = useState(solicitud.calificacion || 0);
+  const [editando, setEditando] = useState(!calificada || estrellasIniciales > 0);
+  const [estrellas, setEstrellas] = useState(estrellasIniciales || solicitud.calificacion || 0);
   const [comentario, setComentario] = useState(solicitud.comentarioCalif || "");
   const [enviada, setEnviada] = useState(false);
 
@@ -4520,7 +4520,7 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
 /* Tarjeta de una solicitud propia. Se muestra compacta y el botón de
    información abre la ficha completa, para que la lista se pueda recorrer
    de un vistazo aunque haya muchas. */
-function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar }) {
+function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial = 0 }) {
   const [abierta, setAbierta] = useState(false);
   const porCalificar = s.estado === "completada" && !s.calificacion && !s.esServicio;
   // Mientras la novedad no esté cerrada, el solicitante puede sumar o
@@ -4555,7 +4555,7 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar }) {
         <p className="text-[10px] mt-1" style={cSlate}>{s.fecha} · {s.hora}</p>
         {/* La calificación va a la vista, sin tener que abrir el detalle */}
         {s.estado === "completada" && !s.esServicio && (
-          <BloqueCalificacion solicitud={s} onCalificar={onCalificar} />
+          <BloqueCalificacion solicitud={s} onCalificar={onCalificar} estrellasIniciales={califInicial} />
         )}
         {s.esServicio && (
           <p className="text-[11px] mt-1.5 rounded-md px-2 py-1.5" style={{ background: "#7B5EA712", color: COLORS.charcoal }}>
@@ -5078,7 +5078,7 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
     { id: "sedes", label: "Sedes", icon: <Building2 size={14} /> },
     { id: "programacion", label: "Programación", icon: <CalendarDays size={14} /> },
     { id: "planual", label: "Plan anual", icon: <CalendarDays size={14} /> },
-    { id: "solicitudes", label: "Solicitudes", icon: <ClipboardList size={14} /> },
+    { id: "solicitudes", label: "Actividades", icon: <ClipboardList size={14} /> },
   ];
 
   return (
@@ -5093,12 +5093,6 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
 
       {tab === "solicitudes" && (
         <div className="mt-4">
-          <button onClick={() => setReportar(true)}
-            className="w-full flex items-center justify-center gap-2 text-sm font-semibold py-3 rounded-md text-white"
-            style={{ background: COLORS.orange }}>
-            <Plus size={16} /> Reportar novedad
-          </button>
-
           {msg && (
             <div className="mt-3 text-sm rounded-md p-3 flex items-center gap-2" style={{ background: `${COLORS.verde}15`, color: COLORS.verde }}>
               <CheckCircle2 size={16} /> {msg}
@@ -5107,7 +5101,7 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
 
           {/* La misma tabla que ve el supervisor en Actividades: sus solicitudes, con valores, calificación (editable), MTTA y MTTR */}
           <VistaActividades data={data} persist={persist} persistYa={persistYa} user={user} rol="cliente" misSedeIds={misSedeIds}
-            onActualizarSolicitud={calificar} />
+            onActualizarSolicitud={calificar} onReportar={() => setReportar(true)} />
         </div>
       )}
 
@@ -6078,7 +6072,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
     }
     setConfirmarCierre(false);
     setGuardado("guardando");
-    /* El técnico agenda sus pendientes desde Mis actividades: al guardar con
+    /* El técnico agenda sus pendientes desde Actividades: al guardar con
        fecha, la actividad pasa sola a Programada. El supervisor hace lo mismo
        dentro del modo corrección, que guarda la fecha por su propia vía. */
     const agendaTecnico = !corrige && !permitirReasignar && !esServ && item.estado === "pendiente";
@@ -6333,7 +6327,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
               el técnico lo ve de solo lectura para saber a quién le toca. */}
           {!esServ && (permitirReasignar ? (
             <Field label="Responsable"
-              hint={`Técnicos con ${sedeNombre(data.sedes, item.sedeId)} a cargo. Reasignar aquí actualiza a quién le aparece en Mis actividades.`}>
+              hint={`Técnicos con ${sedeNombre(data.sedes, item.sedeId)} a cargo. Reasignar aquí actualiza a quién le aparece en Actividades.`}>
               <select value={tecnicoId} onChange={(e) => setTecnicoId(e.target.value)}
                 className="w-full border rounded-md px-2 py-2 text-sm" style={inputStyle}>
                 <option value="">Sin asignar</option>
@@ -6684,7 +6678,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
     { id: "dashboard", label: "Dashboard", icon: <BarChart3 size={14} /> },
     { id: "sedes", label: "Sedes", icon: <Building2 size={14} /> },
     { id: "programacion", label: `Programación (${activables})`, icon: <CalendarDays size={14} /> },
-    { id: "mias", label: `Mis actividades (${activas.length})`, icon: <Wrench size={14} /> },
+    { id: "mias", label: `Actividades (${activas.length})`, icon: <Wrench size={14} /> },
     { id: "planual", label: "Plan anual", icon: <CalendarDays size={14} /> },
     { id: "monitoreo", label: "Monitoreo", icon: <BarChart3 size={14} /> },
     { id: "bodega", label: "Bodega", icon: <Layers size={14} /> },
@@ -6768,12 +6762,8 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
 
       {tab === "mias" && (
         <div className="mt-4">
-          <button onClick={() => setHallazgo(true)}
-            className="w-full flex items-center justify-center gap-1.5 text-xs font-semibold py-2.5 rounded-md border mb-3"
-            style={{ borderColor: COLORS.orange, color: COLORS.orange, background: "white" }}>
-            <Plus size={14} /> Reportar novedad
-          </button>
-          <VistaActividades data={data} persist={persist} persistYa={persistYa} user={user} rol="tecnico" misSedeIds={misSedeIds} />
+          <VistaActividades data={data} persist={persist} persistYa={persistYa} user={user} rol="tecnico" misSedeIds={misSedeIds}
+            onReportar={() => setHallazgo(true)} />
         </div>
       )}
 
@@ -8945,7 +8935,7 @@ function useAnchosColumnas(clave, iniciales) {
   return { anchos, arrastrar, restablecer };
 }
 
-function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = [], onActualizarSolicitud }) {
+function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = [], onActualizarSolicitud, onReportar }) {
   const esAdmin = rol === "admin";
   const esCliente = rol === "cliente";
   const verValor = esAdmin || esCliente;       // el técnico no ve costos
@@ -8974,6 +8964,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   // Ventanas y acciones
   const [abrir, setAbrir] = useState(null);         // { id, tipo } de una orden
   const [verSol, setVerSol] = useState(null);       // cliente: id de su solicitud
+  const [califPrevia, setCalifPrevia] = useState(0); // estrellas tocadas en la tabla: la orden se abre para escribir el comentario y guardar
   const [programar, setProgramar] = useState(null);   // id de un correctivo sin programar
   const [planificar, setPlanificar] = useState(null); // id de un correctivo sin programar: materiales
   const [activar, setActivar] = useState(null);     // preventivo del plan sin orden
@@ -8982,8 +8973,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   /* ---- Filas: una por orden (preventiva o correctiva). Los servicios van dentro de la orden ---- */
   const nombreDe = (id) => (id ? usuarioNombre(data.usuarios, id) : "");
   const filas = [];
-  if (!esCliente) {
-    (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || o.tecnicoId === user.id)).forEach((o) => {
+  {
+    (data.ordenes || []).filter((o) => idsSede.includes(o.sedeId) && (esAdmin || esCliente || o.tecnicoId === user.id)).forEach((o) => {
       const v = valorMaterialesOrden(o, referencia);
       filas.push({
         key: o.id, id: o.id, tipo: "preventivo", codigo: o.codigo || "", sedeId: o.sedeId, ubicacion: ubicacionTexto(data.sedes, o),
@@ -9038,7 +9029,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const conServ = enFecha.filter((r) => pasaSedes(r) && pasaTipos(r) && (r.lineas || []).length > 0);
   const resumenServ = { n: conServ.length, valor: conServ.reduce((a, r) => a + (r.valorServ || 0), 0) };
   const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
-  const tiposVisibles = TIPOS_ACTIVIDAD.filter((t) => !esCliente || t.id !== "preventivo");
+  const tiposVisibles = TIPOS_ACTIVIDAD;
 
   /* ---- Tabla: filtros de encabezado y orden ---- */
   const txt = f.texto.trim().toLowerCase();
@@ -9231,8 +9222,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
           <FileText size={13} /> Excel (CSV)
         </button>
-        {esAdmin && (
-          <button type="button" onClick={() => novedad.setNuevo(true)}
+        {(esAdmin || onReportar) && (
+          <button type="button" onClick={() => (onReportar ? onReportar() : novedad.setNuevo(true))}
             className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white"
             style={{ borderColor: COLORS.orange, color: COLORS.orange }}>
             <Plus size={13} /> Reportar novedad
@@ -9367,7 +9358,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                     {ce === "na" ? <span style={cSlate}>—</span>
                       : esCliente ? (
                         <Estrellas valor={r.calif} size={11}
-                          onChange={(n) => onActualizarSolicitud?.(r.id, { calificacion: n, comentarioCalif: r.raw?.comentarioCalif || "" })} />
+                          onChange={(n) => { setCalifPrevia(n); setVerSol(r.id); }} />
                       ) : ce === "pend" ? mini(<Chip color={COLORS.ambar}>Pendiente</Chip>)
                       : <Estrellas valor={r.calif} size={10} readOnly />}
                   </td>
@@ -9376,7 +9367,9 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   <td className={`${td} text-right`}>
                     <div className="flex items-center gap-1.5 justify-end flex-wrap">
                       {esCliente ? (
-                        accion(ce === "pend" ? "Calificar" : "Ver", ce === "pend" ? COLORS.orange : COLORS.charcoal, () => setVerSol(r.id))
+                        r.tipo === "preventivo"
+                          ? accion("Ver", COLORS.charcoal, () => setAbrir({ id: r.id, tipo: "preventivo" }))
+                          : accion(ce === "pend" ? "Calificar" : "Ver", ce === "pend" ? COLORS.orange : COLORS.charcoal, () => { setCalifPrevia(0); setVerSol(r.id); })
                       ) : r.plan ? accion("Programar", COLORS.orange, () => setActivar(r.plan)) : (
                         <>
                           {/* Sin programar: se agenda o se planifican sus materiales y servicios, como en Programación */}
@@ -9419,13 +9412,17 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       )}
       {ordenAbierta && (
         <Modal title={ordenAbierta.codigo} onClose={() => setAbrir(null)} wide>
+          {esCliente ? (
+            <DetalleActividad item={{ ...ordenAbierta, tipo: abrir.tipo }} data={data} onClose={() => setAbrir(null)} />
+          ) : (
           <TarjetaActividad item={{ ...ordenAbierta, tipo: abrir.tipo, ...(abrir.tipo === "correctivo" ? { tarea: ordenAbierta.descripcion } : {}) }}
             data={data} acciones={acciones} rol={esAdmin ? "admin" : "tecnico"} permitirReasignar={esAdmin} abiertoInicial onCompletada={() => setAbrir(null)} />
+          )}
         </Modal>
       )}
       {solVista && (
-        <Modal title={solVista.codigo} onClose={() => setVerSol(null)} wide>
-          <TarjetaSolicitudMia s={solVista} data={data}
+        <Modal title={solVista.codigo} onClose={() => { setVerSol(null); setCalifPrevia(0); }} wide>
+          <TarjetaSolicitudMia s={solVista} data={data} califInicial={califPrevia}
             onCalificar={(patch) => onActualizarSolicitud?.(solVista.id, patch)}
             onActualizar={(patch) => onActualizarSolicitud?.(solVista.id, patch)} />
         </Modal>
