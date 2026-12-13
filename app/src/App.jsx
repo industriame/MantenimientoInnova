@@ -1705,11 +1705,14 @@ function useAcciones(data, persist, usuario) {
       // Las correcciones administrativas no se registran: son ajustes de
       // captura durante las pruebas, no movimientos reales de la orden
       const movimientos = opciones.sinRegistro ? [] : diffCambios(item, patch, data.usuarios);
-      const sello = `${fmtDate(new Date())} · ${fmtHora(new Date())}`;
+      // Cuándo ocurrió de verdad lo que se registra (por defecto, ahora)
+      const momento = opciones.comentario?.momento || opciones.momento || null;
+      const sello = momento?.fecha ? `${momento.fecha} · ${momento.hora || "00:00"}` : `${fmtDate(new Date())} · ${fmtHora(new Date())}`;
       const nuevoLog = movimientos.length
         ? [...(item.log || []), ...movimientos.map((m) => ({
             id: uid("log"), titulo: m.campo, detalle: `${m.antes} → ${m.despues}`,
             usuarioId: usuario?.id || "", sello,
+            ...(momento?.fecha ? { registradoEn: `${fmtDate(new Date())} · ${fmtHora(new Date())}` } : {}),
           }))]
         : null;
       const conLog = nuevoLog ? { ...patch, log: nuevoLog } : patch;
@@ -1724,8 +1727,8 @@ function useAcciones(data, persist, usuario) {
       const explicaEstado = (coment?.texto || "").trim() && coment?.etiqueta;
       const lineas = [
         ...movimientos.filter((m) => !(explicaEstado && m.campo === CAMPOS_SEGUIDOS.estado))
-          .map((m) => lineaRegistro(autor, `${m.campo}: ${m.antes} → ${m.despues}`)),
-        ...((coment?.texto || "").trim() ? [lineaRegistro(autor, coment.texto, coment.etiqueta)] : []),
+          .map((m) => lineaRegistro(autor, `${m.campo}: ${m.antes} → ${m.despues}`, undefined, momento)),
+        ...((coment?.texto || "").trim() ? [lineaRegistro(autor, coment.texto, coment.etiqueta, momento)] : []),
         ...(opciones.consumos?.length ? [lineaRegistro(autor, opciones.consumos.map((c) => `${c.art.nombre} × ${c.cantidad} ${c.art.unidad || "u"}`).join("; "), "consumo")] : []),
       ];
       /* Pedidos de material: se suman (o actualizan) sobre la lista más
@@ -2837,7 +2840,6 @@ function DetalleActividad({ item, data, onClose }) {
       )}
 
       {item.observaciones && <Field label="Registro de la orden"><RegistroOrden texto={item.observaciones} /></Field>}
-      {item.resolucion && <Field label="Resolución"><ReadOnly>{item.resolucion}</ReadOnly></Field>}
 
       {/* Consumo de bodega */}
       {!item.ocultarCosto && (item.consumos || []).length > 0 && (
@@ -3214,6 +3216,9 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
   const [motivo, setMotivo] = useState("");
   const [detalle, setDetalle] = useState("");
   const [dejarEnEspera, setDejarEnEspera] = useState(item.estado === "en_proceso");
+  const [momento, setMomento] = useState(null);   // fecha y hora del registro (null = ahora)
+  const minimo = item.tipo === "correctivo" && item.fecha ? `${item.fecha} ${item.hora || "00:00"}` : item.createdAt ? `${item.createdAt} 00:00` : "";
+  const momentoBien = momentoOk(momento, minimo);
 
   const cambiaFecha = fecha !== item.fechaProgramada;
   // Mover la actividad hacia atrás es adelantarla: se sugiere ese motivo
@@ -3264,6 +3269,8 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
           className={`${inputCls} resize-none`} style={inputStyle} />
       </Field>
 
+      <MomentoRegistro valor={momento} onChange={setMomento} minimo={minimo} />
+
       {!seAdelanta && (
       <button onClick={() => setDejarEnEspera(!dejarEnEspera)}
         className="w-full flex items-start gap-2 text-left border rounded-md p-2.5"
@@ -3282,9 +3289,10 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
       </button>
       )}
 
-      <button disabled={!cambiaFecha && !dejarEnEspera}
+      <button disabled={(!cambiaFecha && !dejarEnEspera) || !momentoBien}
         onClick={() => {
           onConfirm({
+            momento: momento || undefined,
             fechaProgramada: fecha,
             estado: dejarEnEspera ? "espera" : item.estado,
             registro: {
@@ -3295,7 +3303,7 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
               estadoNuevo: dejarEnEspera ? "espera" : item.estado,
               motivo: motivoFinal, detalle: detalle.trim(),
               usuarioId: usuario?.id || "",
-              sello: `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
+              sello: momento ? `${momento.fecha} · ${momento.hora}` : `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
             },
           });
           onClose();
@@ -3376,11 +3384,23 @@ const ETIQUETAS_REGISTRO = {
 // "Requiere material" es el nombre anterior de Planificar (líneas ya guardadas)
 const etiquetaDe = (label) => Object.values(ETIQUETAS_REGISTRO).find((e) => e.label === label)
   || (label === "Requiere material" ? ETIQUETAS_REGISTRO.material : undefined);
-function lineaRegistro(autor, texto, etiqueta) {
-  const ahora = new Date();
-  const [y, m, d] = fmtDate(ahora).split("-");
+/* momento { fecha: "AAAA-MM-DD", hora: "HH:MM" }: cuándo ocurrió de verdad lo que se anota
+   (por defecto, ahora). Así la bitácora sigue la línea de tiempo real aunque se llene después. */
+function lineaRegistro(autor, texto, etiqueta, momento) {
+  const cuando = momento?.fecha ? new Date(`${momento.fecha}T${momento.hora || "00:00"}:00`) : new Date();
+  const [y, m, d] = fmtDate(cuando).split("-");
   const tag = etiqueta ? `[${ETIQUETAS_REGISTRO[etiqueta]?.label || etiqueta}] ` : "";
-  return `${d}/${m}/${y} ${fmtHora(ahora)} · ${autor || "Sistema"} · ${tag}${String(texto || "").replace(/\s*\n+\s*/g, " ").trim()}`;
+  return `${d}/${m}/${y} ${fmtHora(cuando)} · ${autor || "Sistema"} · ${tag}${String(texto || "").replace(/\s*\n+\s*/g, " ").trim()}`;
+}
+/* Programar con una fecha que ya pasó no es un hecho de hoy: en la línea de tiempo cuenta la fecha programada. */
+const momentoDeProgramacion = (fecha) => (fecha && fecha < fmtDate(new Date()) ? { fecha, hora: "00:00" } : undefined);
+// Clave ordenable de una anotación "DD/MM/AAAA HH:MM" (las anteriores al registro, sin fecha, van primero)
+const claveRegistro = (e) => (/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/.test(e.fecha || "")
+  ? `${e.fecha.slice(6, 10)}-${e.fecha.slice(3, 5)}-${e.fecha.slice(0, 2)} ${e.fecha.slice(11)}` : "");
+/* Lo que se hizo para resolver la orden ya no es un campo aparte: sale de la última anotación de cierre de la bitácora. */
+function resolucionDe(item) {
+  const cierre = leerRegistro(item?.observaciones).filter((e) => ["Finalizada", "Reparación paliativa", "Resolución"].includes(e.etiqueta));
+  return cierre.length ? cierre[cierre.length - 1].texto : (item?.resolucion || "");
 }
 const conRegistro = (obs, lineas) => [String(obs || "").trim(), ...lineas].filter(Boolean).join("\n");
 const RE_LINEA_REGISTRO = /^(\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}) · (.+?) · (?:\[([^\]]+)\] )?(.*)$/;
@@ -3607,7 +3627,9 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
   const [editando, setEditando] = useState(null);   // { i, texto, etiqueta }
   const [borrando, setBorrando] = useState(null);
   const todas = leerRegistro(texto);
-  const entradas = todas.map((e, i) => ({ ...e, i })).reverse();
+  // Línea de tiempo real: por fecha y hora de cada anotación (la más reciente arriba), no por el orden en que se escribieron
+  const entradas = todas.map((e, i) => ({ ...e, i }))
+    .sort((a, b) => (claveRegistro(b) < claveRegistro(a) ? -1 : claveRegistro(b) > claveRegistro(a) ? 1 : b.i - a.i));
   if (!entradas.length) return <p className="text-[11px] text-left" style={cSlate}>{vacio}</p>;
   const guardar = (nuevas) => { onEditar(textoRegistro(nuevas)); setEditando(null); setBorrando(null); };
   const icono = "p-0.5 shrink-0 opacity-60 hover:opacity-100";
@@ -3677,7 +3699,8 @@ const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:7.8pt;margin
 .reg td{padding:2.5px 4px;border-bottom:1px solid #EFEDE8;vertical-align:top}
 .reg .reg-f{width:24%;color:#8D939B;font-size:7pt;white-space:nowrap}`;
 function registroHTML(texto, esc) {
-  const entradas = leerRegistro(texto);
+  const entradas = leerRegistro(texto).map((e, i) => ({ ...e, i }))
+    .sort((a, b) => (claveRegistro(a) < claveRegistro(b) ? -1 : claveRegistro(a) > claveRegistro(b) ? 1 : a.i - b.i));
   if (!entradas.length) return "";
   return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}<br>${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 }
@@ -4573,9 +4596,9 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar }) {
 
           <FotosEvidencia fotos={fotosDe(s)} readOnly />
 
-          {s.resolucion && (
+          {resolucionDe(s) && (
             <p className="text-xs rounded p-2" style={{ background: COLORS.cream, color: COLORS.charcoal }}>
-              <strong>Resuelto:</strong> {s.resolucion}
+              <strong>Resuelto:</strong> {resolucionDe(s)}
             </p>
           )}
 
@@ -5311,52 +5334,43 @@ function ajustarReprogramacionesAuto(reprogs, cierreAnterior, cierreNuevo) {
   });
 }
 
-/* "¿Realizada en otra fecha?": el técnico a veces registra en la app después
-   de hacer el trabajo (sin señal, sin batería…). Puede indicar el momento
-   real, hasta DIAS_ATRAS días antes, nunca en el futuro ni antes del reporte.
-   La bitácora conserva la hora en que se registró y anota la real. */
-const DIAS_ATRAS = 7;
-function MomentoReal({ valor, onChange, desde }) {
-  const ahora = new Date();
-  const hoy = fmtDate(ahora);
-  const limite = new Date(ahora); limite.setDate(limite.getDate() - DIAS_ATRAS);
-  const min = [fmtDate(limite), desde || ""].sort().pop();
-  if (!valor) {
-    return (
-      <button type="button" onClick={() => onChange({ fecha: hoy, hora: fmtHora(ahora) })}
-        className="text-[11px] font-semibold underline" style={cSlate}>¿Realizada en otra fecha?</button>
-    );
-  }
-  const futuro = valor.fecha === hoy && valor.hora > fmtHora(ahora);
+/* Fecha y hora de cada actualización de estado (iniciar, avance, reprogramar, en espera, finalizar).
+   Viene con la actual y se puede cambiar: a veces el trabajo se registra después de hacerlo. Es la fecha
+   que queda en la bitácora, para que siga la línea de tiempo real. null = ahora. */
+const ahoraMomento = () => { const a = new Date(); return { fecha: fmtDate(a), hora: fmtHora(a) }; };
+const claveMomento = (m) => `${m.fecha} ${m.hora}`;
+// El momento es válido si no es futuro ni anterior al mínimo ("AAAA-MM-DD HH:MM")
+const momentoOk = (m, minimo) => {
+  if (!m) return true;
+  if (!m.fecha || !m.hora) return false;
+  const k = claveMomento(m);
+  return k <= claveMomento(ahoraMomento()) && (!minimo || k >= minimo);
+};
+function MomentoRegistro({ valor, onChange, minimo, etiqueta = "Fecha y hora del registro" }) {
+  const efectivo = valor || ahoraMomento();
+  const ok = momentoOk(valor, minimo);
   return (
     <div className="rounded-md p-2 space-y-1" style={{ background: COLORS.cream }}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Realizada el</span>
-        <button type="button" onClick={() => onChange(null)} className="text-[10px] font-semibold" style={cOrange}>Usar ahora</button>
+        <span className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>{etiqueta}</span>
+        {valor && <button type="button" onClick={() => onChange(null)} className="text-[10px] font-semibold" style={cOrange}>Usar ahora</button>}
       </div>
       <div className="flex gap-1.5">
-        <input type="date" value={valor.fecha} min={min} max={hoy}
-          onChange={(e) => onChange({ ...valor, fecha: e.target.value })}
+        <input type="date" value={efectivo.fecha} min={minimo ? minimo.slice(0, 10) : undefined} max={fmtDate(new Date())}
+          onChange={(e) => onChange({ ...efectivo, fecha: e.target.value })}
           className="flex-1 min-w-0 border rounded-md px-1.5 py-1.5 text-xs bg-white" style={inputStyle} />
-        <input type="time" value={valor.hora} onChange={(e) => onChange({ ...valor, hora: e.target.value })}
+        <input type="time" value={efectivo.hora} onChange={(e) => onChange({ ...efectivo, hora: e.target.value })}
           className="w-24 border rounded-md px-1.5 py-1.5 text-xs bg-white" style={inputStyle} />
       </div>
-      <p className="text-[10px]" style={{ color: futuro ? COLORS.rojo : COLORS.slate }}>
-        {futuro ? "La hora no puede ser posterior a la actual." : `Hasta ${DIAS_ATRAS} días atrás. Queda anotado que se registró después.`}
+      <p className="text-[10px]" style={{ color: ok ? COLORS.slate : COLORS.rojo }}>
+        {ok ? "Es la fecha y hora que queda en la bitácora. Cámbiala si ya lo hiciste y lo registras después."
+          : minimo && claveMomento(efectivo) < minimo
+            ? `No puede ser anterior a ${fmtDMY(minimo.slice(0, 10))} ${minimo.slice(11)}.`
+            : "No puede ser posterior a la fecha y hora actuales."}
       </p>
     </div>
   );
 }
-// El momento elegido es válido (no futuro, dentro del rango) y distinto de ahora
-const momentoValido = (m, desde) => {
-  if (!m?.fecha || !m?.hora) return false;
-  const ahora = new Date();
-  const limite = new Date(ahora); limite.setDate(limite.getDate() - DIAS_ATRAS);
-  const min = [fmtDate(limite), desde || ""].sort().pop();
-  return m.fecha >= min && `${m.fecha} ${m.hora}` <= `${fmtDate(ahora)} ${fmtHora(ahora)}`;
-};
-const notaMomento = (m, inicioMovido) => m
-  ? ` · realizada el ${fmtDMY(m.fecha)} ${m.hora}, registrada después${inicioMovido ? " (el inicio se ajustó a esa fecha)" : ""}` : "";
 
 /* Motivos para dejar una orden en espera (la falta de material tiene su
    propia opción, porque además genera el pedido de compra). */
@@ -5430,28 +5444,25 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   // Pedidos que el técnico marca "Ya no se necesita" para poder finalizar
   const [noReq, setNoReq] = useState([]);
   const [falta, setFalta] = useState("");
-  // "¿Realizada en otra fecha?" al iniciar y al finalizar
+  // Fecha y hora de cada actualización de estado (null = ahora): iniciar, y avance / reprogramar / en espera / finalizar
   const [momIni, setMomIni] = useState(null);
-  const [momFin, setMomFin] = useState(null);
-  const reporte = item.tipo === "servicio" ? item.fechaReporte : item.tipo === "correctivo" ? item.fecha : "";
-  /* Al cerrar con otra fecha se permite ir antes del inicio registrado: lo
-     normal es que el inicio también se haya marcado tarde. En ese caso el
-     inicio se mueve al mismo momento del cierre. */
-  const desdeFin = reporte || "";
-  const inicioReal = (m) => m && item.fechaInicio && `${m.fecha} ${m.hora}` < `${item.fechaInicio} ${item.horaInicio || "00:00"}`;
-  const momIniOk = !momIni || momentoValido(momIni, reporte);
-  const momFinOk = !momFin || momentoValido(momFin, desdeFin);
+  const [mom, setMom] = useState(null);
+  // Nada puede ocurrir antes de que exista la orden, ni (salvo iniciar) antes de que se inicie
+  const minCreacion = item.tipo === "correctivo" && item.fecha ? `${item.fecha} ${item.hora || "00:00"}` : item.createdAt ? `${item.createdAt} 00:00` : "";
+  const minInicio = item.fechaInicio ? `${item.fechaInicio} ${item.horaInicio || "00:00"}` : minCreacion;
+  const momIniOk = momentoOk(momIni, minCreacion);
+  const momOk = momentoOk(mom, minInicio);
 
   const iniciar = async () => {
     if (!momIniOk) return;
     setEnviando(true);
     try {
-      const ahora = new Date();
+      const cuando = momIni || ahoraMomento();
       const que = item.tipo === "servicio" ? "el servicio" : esPrev ? "la orden de trabajo" : "la revisión de la orden";
       await acciones.updateActividad(item, {
         estado: "en_proceso",
-        ...(item.fechaInicio ? {} : { fechaInicio: momIni?.fecha || fmtDate(ahora), horaInicio: momIni?.hora || fmtHora(ahora) }),
-      }, { comentario: { texto: `${`Se inicia ${que} ${item.codigo || ""}`.trim()}${notaMomento(momIni)}`, etiqueta: "inicio" } });
+        ...(item.fechaInicio ? {} : { fechaInicio: cuando.fecha, horaInicio: cuando.hora }),
+      }, { comentario: { texto: `Se inicia ${que} ${item.codigo || ""}`.trim(), etiqueta: "inicio", momento: momIni || undefined } });
       setMomIni(null);
     } finally {
       setEnviando(false);
@@ -5464,7 +5475,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         <p className="text-[11px]" style={cSlate}>
           Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás registrar avances, esperas o finalizarla; el material y los servicios se agregan en sus propias secciones.
         </p>
-        <MomentoReal valor={momIni} onChange={setMomIni} desde={reporte} />
+        <MomentoRegistro valor={momIni} onChange={setMomIni} minimo={minCreacion} etiqueta="Fecha y hora de inicio" />
         <button type="button" onClick={iniciar} disabled={enviando || !momIniOk}
           className="w-full py-2.5 rounded-md text-sm font-semibold text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
           Iniciar orden
@@ -5563,12 +5574,13 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     .filter((c) => c.art) : [];
   const valido = !!tipo && !enviando && (
     tipo === "material" ? mats.length > 0
-    : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0 && momFinOk
+    : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0 && momOk
       && sinEntregar.every((n) => noReq.includes(n.id)) && (!paliativa || !!falta.trim())
-    : tipo === "avance" ? !!texto.trim()
+    : tipo === "avance" ? !!texto.trim() && momOk
     // Reprogramar: qué se hizo / qué falta y la fecha en que se sigue
-    : tipo === "continua" ? !!texto.trim() && !!nuevaFecha && nuevaFecha >= hoyStr
+    : tipo === "continua" ? !!texto.trim() && !!nuevaFecha && nuevaFecha >= hoyStr && momOk
     : tipo === "servicio" ? !!texto.trim() && !!obsServ.trim()
+    : tipo === "espera" ? !!texto.trim() && momOk
     : !!texto.trim());
   // Pedidos de la orden que se cargan ahora: quedan entregados y consumidos
   const opcionesConsumo = () => {
@@ -5585,7 +5597,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const limpiar = (msg) => {
     setTipo(""); setTexto(""); setMateriales([]); setMotivo(MOTIVOS_ESPERA[0]);
     setNuevaFecha(""); setConfirmar(false); setUsados([]); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]);
-    setObsServ(""); setModoServ("espera"); setHecho(msg); setMomFin(null);
+    setObsServ(""); setModoServ("espera"); setHecho(msg); setMom(null);
     setTimeout(() => setHecho(""), 2500);
   };
 
@@ -5618,9 +5630,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         return;
       }
       if (tipo === "finalizada") {
-        const patch = { estado: "completada", ...selloCierre(item, usuarioId, momFin) };
-        if (inicioReal(momFin)) { patch.fechaInicio = momFin.fecha; patch.horaInicio = momFin.hora; }
-        if (!esPrev) patch.resolucion = paliativa ? `Reparación paliativa: ${t}. Falta: ${falta.trim()}` : t;
+        const patch = { estado: "completada", ...selloCierre(item, usuarioId, mom) };
         if (paliativa) { patch.cierre = "paliativo"; patch.pendienteDefinitivo = falta.trim(); }
         /* Material pedido que ya no se necesita: si no se compró, el pedido
            se cancela; si ya se compró, sigue en Pendientes de compra para
@@ -5649,8 +5659,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         };
         await acciones.updateActividad(item, patch, {
           comentario: paliativa
-            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaServ}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "paliativa" }
-            : { texto: `${t}${notaMat}${notaServ}${notaMomento(momFin, inicioReal(momFin))}`, etiqueta: "finalizada" },
+            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaServ}`, etiqueta: "paliativa", momento: mom || undefined }
+            : { texto: `${t}${notaMat}${notaServ}`, etiqueta: "finalizada", momento: mom || undefined },
           ...(paliativa ? { derivar: { pendiente: falta.trim() } } : {}),
           ...conc,
         });
@@ -5677,7 +5687,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
           fechaAnterior: fechaActual, fechaNueva: nuevaFecha,
           estadoAnterior: item.estado, estadoNuevo,
           motivo: motivoFinal, detalle: t,
-          usuarioId, sello: `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
+          usuarioId, sello: mom ? `${mom.fecha} · ${mom.hora}` : `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
         }];
       }
       const cuerpo = tipo === "material" ? textoComentario({ materiales: mats, texto: t })
@@ -5701,7 +5711,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       }
       // Planificar antes de agendar: la orden no cambia de estado ni de fecha
       await acciones.updateActividad(item, soloPlanificar ? {} : patch, {
-        comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo } : null, necesidades, ...conc,
+        comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo, momento: ["avance", "continua", "espera"].includes(tipo) ? (mom || undefined) : undefined } : null, necesidades, ...conc,
       });
       if (soloPlanificar) { limpiar(""); onFinalizada?.(); return; }
       limpiar(tipo === "material" ? (soloBodega ? "Planificado de bodega: se descuenta al finalizar"
@@ -5915,7 +5925,9 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
             className={`${inputCls} resize-none bg-white`} style={inputStyle} />
         </Field>
       )}
-      {tipo === "finalizada" && <MomentoReal valor={momFin} onChange={(m) => { setMomFin(m); setConfirmar(false); }} desde={desdeFin} />}
+      {["avance", "continua", "espera", "finalizada"].includes(tipo) && (
+        <MomentoRegistro valor={mom} onChange={(m) => { setMom(m); setConfirmar(false); }} minimo={minInicio} />
+      )}
       {(tipo === "continua" || tipo === "avance") && sinEntregar.length > 0 ? (
         <p className="text-[11px] rounded-md p-2" style={{ background: `${COLORS.ambar}14`, color: COLORS.charcoal }}>
           Hay material pedido que aún no llega ({sinEntregar.map((n) => textoNecesidad(n)).join("; ")}): la orden
@@ -5974,7 +5986,6 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
   // El estado solo lo cambia a mano el supervisor (corrección); el técnico
   // lo mueve con "Registrar avance"
   const [estadoForm, setEstado] = useState(item.estado);
-  const [resolucion, setResolucion] = useState(item.resolucion || "");
   const [tecnicoId, setTecnicoId] = useState(item.tecnicoId || "");
   const [durValor, setDurValor] = useState(item.duracionValor ?? "");
   const [durUnidad, setDurUnidad] = useState(item.duracionUnidad || "minutos");
@@ -6030,7 +6041,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
   const formAnterior = useRef(null);
   useEffect(() => {
     const nuevo = {
-      estado: item.estado, resolucion: item.resolucion || "", tecnicoId: item.tecnicoId || "",
+      estado: item.estado, tecnicoId: item.tecnicoId || "",
       durValor: item.duracionValor ?? "", durUnidad: item.duracionUnidad || "minutos",
       txt: esServ ? item.trabajo || "" : esPrev ? item.tarea || "" : item.descripcion || "",
       detalle: item.detalle || "", criticidad: item.criticidad || "", solicitanteId: item.solicitanteId || "",
@@ -6042,7 +6053,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
       proveedor: item.proveedor || "", presu: item.presupuesto ?? "", presuAp: item.presupuestoAprobado ?? "", calif: item.calificacion || 0,
     };
     const poner = {
-      estado: setEstado, resolucion: setResolucion, tecnicoId: setTecnicoId, durValor: setDurValor, durUnidad: setDurUnidad,
+      estado: setEstado, tecnicoId: setTecnicoId, durValor: setDurValor, durUnidad: setDurUnidad,
       txt: setTxt, detalle: setDetalle, criticidad: setCriticidad, solicitanteId: setSolicitanteId,
       sedeId: setSedeId, faseId: setFaseId, activoId: setActivoId, fecha: setFecha, hora: setHora, fProg: setFProg,
       fCompl: setFCompl, hCompl: setHCompl, fIni: setFIni, hIni: setHIni,
@@ -6082,7 +6093,6 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
 
     const patch = { estado: estadoSeguro };
     if (agendaTecnico) patch.fechaProgramada = fProg;
-    if (corrige && !esPrev) patch.resolucion = resolucion;
     if (permitirReasignar) patch.tecnicoId = tecnicoId;
     if (puedeEditarTiempo) {
       patch.duracionValor = Number(durValor) || 0;
@@ -6159,7 +6169,6 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
   const dif = (valorForm, valorItem) => String(valorForm ?? "") !== String(valorItem ?? "");
   const sinGuardar =
     (corrige && dif(estadoForm, item.estado)) ||
-    (corrige && !esPrev && dif(resolucion, item.resolucion)) ||
     (permitirReasignar && dif(tecnicoId, item.tecnicoId)) ||
     (!corrige && !permitirReasignar && !esServ && item.estado === "pendiente" && dif(fProg, item.fechaProgramada)) ||
     (puedeEditarTiempo && (dif(durValor, item.duracionValor) || dif(durUnidad, item.duracionUnidad || "minutos"))) ||
@@ -6525,19 +6534,6 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           </Field>
           <RegistrarAvance item={item} data={data} acciones={acciones} stock={stockSede} supervisor={esSupervisor}
             onFinalizada={() => { if (onCompletada) onCompletada(); else setOpen(false); }} />
-          {/* La resolución sale del comentario de "Finalizar". El supervisor la
-              ve y la puede corregir; también conserva las escritas antes. */}
-          {corrige && !esPrev && (
-            <Field label={esServ ? "Novedades del servicio" : "Resolución"} hint="Se llena con el comentario de Finalizar. Edítala solo para corregir.">
-              <textarea value={resolucion} onChange={(e) => setResolucion(e.target.value)} rows={2}
-                className={`${inputCls} resize-none`} style={inputStyle} />
-            </Field>
-          )}
-          {!corrige && item.resolucion && !(item.observaciones || "").includes(item.resolucion) && (
-            <Field label={esServ ? "Novedades del servicio" : "Resolución"}><ReadOnly>{item.resolucion}</ReadOnly></Field>
-          )}
-
-
           {esServ && (
             <div className="rounded-md p-2.5 flex items-center justify-between gap-2" style={{ background: COLORS.cream }}>
               <span className="text-xs min-w-0" style={cChar}>{item.proveedor || "Sin proveedor"}</span>
@@ -6589,13 +6585,14 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             <Modal title="Reprogramar actividad" onClose={() => setReprogramar(false)} wide>
               <FormReprogramar item={item} data={data} usuario={acciones.usuario}
                 onClose={() => setReprogramar(false)}
-                onConfirm={({ fechaProgramada, estado: nuevoEstado, registro }) => {
+                onConfirm={({ fechaProgramada, estado: nuevoEstado, registro, momento }) => {
                   acciones.updateActividad(item, {
                     fechaProgramada, estado: nuevoEstado,
                     reprogramaciones: [...(item.reprogramaciones || []), registro],
                   }, { comentario: {
                     texto: `Reprogramada: ${registro.motivo}${registro.detalle ? ` · ${registro.detalle}` : ""}`,
                     etiqueta: nuevoEstado === "espera" ? "espera" : "",
+                    momento,
                   } });
                   setEstado(nuevoEstado);
                 }} />
@@ -6702,7 +6699,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
         ...data,
         solicitudes: data.solicitudes.map((x) =>
           x.id === item.solicitudId ? { ...x, tecnicoId, fechaProgramada: fecha, duracionValor, duracionUnidad, estado: estadoNuevo,
-            observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`)]) } : x),
+            observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`, undefined, momentoDeProgramacion(fecha))]) } : x),
       }));
     } else {
       persist((data) => { const n = siguienteNumero(data, "OT"); return {
@@ -6715,7 +6712,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
           sedeId: item.sedeId, faseId: item.faseId, activoId: item.activoId,
           tecnicoId, fechaProgramada: fecha, fechaCompletada: "",
           estado: "programada", foto: "",
-          observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`),
+          observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`, undefined, momentoDeProgramacion(fecha)),
           materiales: [], materialesEstado: "", consumos: [], createdAt: fmtDate(new Date()),
         }],
         otCounter: n + 1,
@@ -7956,7 +7953,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
         ...data,
         solicitudes: data.solicitudes.map((s) =>
           s.id === item.solicitudId ? { ...s, tecnicoId, fechaProgramada: fecha, duracionValor, duracionUnidad, estado: estadoNuevo,
-            observaciones: conRegistro(s.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`)]) } : s),
+            observaciones: conRegistro(s.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`, undefined, momentoDeProgramacion(fecha))]) } : s),
       }));
     } else {
       const orden = {
@@ -7967,7 +7964,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
         sedeId: item.sedeId, faseId: item.faseId, activoId: item.activoId,
         tecnicoId, fechaProgramada: fecha, fechaCompletada: "",
         estado: "programada", foto: "",
-        observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`),
+        observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(data.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`, undefined, momentoDeProgramacion(fecha)),
         materiales: [], materialesEstado: "", consumos: [], createdAt: fmtDate(new Date()),
       };
       persist((data) => { const n = siguienteNumero(data, "OT"); return { ...data, ordenes: [...data.ordenes, { ...orden, codigo: codigoDe("OT", n) }], otCounter: n + 1 }; });
@@ -9144,7 +9141,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         sedeId: item.sedeId, faseId: item.faseId, activoId: item.activoId,
         tecnicoId, fechaProgramada: fecha, fechaCompletada: "",
         estado: "programada", foto: "",
-        observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(d.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`),
+        observaciones: lineaRegistro(user?.nombre, `Orden creada desde el plan · Responsable: ${usuarioNombre(d.usuarios, tecnicoId)} · Programada para ${fmtDMY(fecha)}`, undefined, momentoDeProgramacion(fecha)),
         materiales: [], materialesEstado: "", consumos: [], reprogramaciones: [],
         createdAt: fmtDate(new Date()),
       }],
@@ -9161,7 +9158,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       ...d,
       solicitudes: d.solicitudes.map((x) => (x.id === id ? {
         ...x, tecnicoId, fechaProgramada: fecha, duracionValor, duracionUnidad, estado: fecha ? "programada" : "pendiente",
-        observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(d.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`)]),
+        observaciones: conRegistro(x.observaciones, [lineaRegistro(user?.nombre, `Activada · Responsable: ${usuarioNombre(d.usuarios, tecnicoId)}${fecha ? ` · Programada para ${fmtDMY(fecha)}` : " · sin fecha"}`, undefined, momentoDeProgramacion(fecha))]),
       } : x)),
     }));
     setProgramar(null);
@@ -11565,7 +11562,7 @@ function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
       o.solicitanteId ? usuarioNombre(data.usuarios, o.solicitanteId) : "",
       servicios,
       ...(conValores ? [(r.desglose?.total || 0).toFixed(2), (r.valorServ || 0).toFixed(2), (r.valor || 0).toFixed(2)] : []),
-      r.calif || "", o.comentarioCalif || "", horas(r.mtta), horas(r.mttr), o.observaciones || "", o.resolucion || "",
+      r.calif || "", o.comentarioCalif || "", horas(r.mtta), horas(r.mttr), o.observaciones || "", resolucionDe(o),
     ].map(esc).join(",");
   });
 
@@ -12489,11 +12486,6 @@ function cuadriculaFotos(fotos) {
   const celdas = fotos.map((f) => `<figure><div class="caja" style="height:${alto}px"><img src="${esc(f.src)}" style="max-height:${alto}px"></div><figcaption>${esc(f.pie)}</figcaption></figure>`).join("");
   return `<div class="fotos" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${celdas}</div>`;
 }
-function fotosHTML(a) {
-  const fotos = listaFotos(a);
-  if (!fotos.length) return "";
-  return `<div class="blk"><h4>Registro fotográfico (${fotos.length})</h4>${cuadriculaFotos(fotos)}</div>`;
-}
 const FOTOS_CSS = `.fotos{display:grid;gap:6px}
 .fotos figure{margin:0;min-width:0;border:1px solid #D8D4CB;border-radius:2px;padding:3px;background:#FAF8F4}
 .fotos .caja{display:flex;align-items:center;justify-content:center}
@@ -12522,47 +12514,63 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false }
   }).join("");
 
   const pie = `<div class="pie"><span>IndustriaMe S.A.S. · ${esc(meta.subtitulo)}</span><span>Generado el ${esc(meta.emitido)}</span></div>`;
-  const detalles = items.map((a, i) => {
-    const t = tiempoActividad(a);
+  const referencia = referenciasDe(data);
+  const dinero = (v) => (sinValores ? "" : money(v));
+  const cuando = (f, h) => (f ? `${fmtDMY(f)}${h ? ` ${h}` : ""}` : "—");
+  // Fotos en dos columnas, como en la ficha de la orden
+  const cajaFotos = (titulo, fotos, alto) => `<div class="box"><h4>${titulo}</h4>${fotos.length
+    ? `<div class="fotos" style="grid-template-columns:repeat(2,minmax(0,1fr))">${fotos.map((src) => `<figure><div class="caja" style="height:${alto}px"><img src="${esc(src)}" style="max-height:${alto}px"></div></figure>`).join("")}</div>`
+    : '<p class="vacio">Sin fotos</p>'}</div>`;
+  // Materiales usados o planificados y servicios de la orden, con su valor
+  const filasMatServ = (a) => {
+    const filas = [];
+    (a.consumos || []).forEach((c) => filas.push([c.nombre, `${c.cantidad} ${c.unidad || "u"}`, c.cantidad * c.costoUnitario]));
+    (a.necesidades || []).filter((n) => !n.consumido && !n.noRequerido && !["cancelado", "usado"].includes(n.estado)).forEach((n) => {
+      const valorPagado = ["comprado", "entregado"].includes(n.estado) && Number(n.valorCompra) > 0 ? Number(n.valorCompra) : referencia(n).unit * (Number(n.cantidad) || 0);
+      filas.push([n.nombre, `${n.cantidad} ${n.unidad || "u"}`, valorPagado]);
+    });
+    (a.materiales || []).forEach((m) => filas.push([m.nombre, `${m.cantidad} ${m.unidad || "u"}`, m.cantidad * (m.costoUnitario || 0)]));
+    (a.serviciosReq || []).filter((l) => l.estado !== "rechazada").forEach((l) => filas.push([`SERVICIO: ${l.tipo} · ${l.detalle}`, `${l.cantidad} ${l.unidad || "u"}`, totalLinea(l)]));
+    return filas;
+  };
+  const detalles = items.map((a) => {
+    const esPrev = a.tipo === "preventivo";
     const costo = costoActividad(a);
-    const linea = (k, v) => v ? `<div class="dl"><span>${k}</span><b>${esc(v)}</b></div>` : "";
-    const consumos = (a.consumos || []).map((c) =>
-      `<tr><td>${esc(c.nombre)}</td><td class="c">${c.cantidad} ${esc(c.unidad)}</td>${sinValores ? "" : `<td class="r">${money(c.cantidad * c.costoUnitario)}</td>`}</tr>`).join("");
-    const materiales = (a.materiales || []).map((m) =>
-      `<tr><td>${esc(m.nombre)}</td><td class="c">${m.cantidad} ${esc(m.unidad)}</td>${sinValores ? "" : `<td class="r">${money(m.cantidad * m.costoUnitario)}</td>`}</tr>`).join("");
-
+    const mat = filasMatServ(a);
+    const color = tipoMeta(a.tipo).color;
+    const colorEstado = ESTADOS[a.estado]?.color || "#8D939B";
+    const registro = registroHTML(a.observaciones, esc);
+    const izquierda = esPrev
+      ? `<div class="box"><div class="plan"><b>${esc(a.tarea)}</b>${a.frecuencia ? `<span>Frecuencia: ${esc(a.frecuencia)}</span>` : ""}</div>
+           ${a.categoria ? `<p class="mut">${esc(a.categoria)}</p>` : ""}
+           ${(a.checklist || []).length ? checklistHTML(a.checklist) : '<p class="vacio">Sin procedimiento</p>'}</div>`
+      : `<div class="box"><h4>Descripción de la solicitud</h4><p class="desc">${esc(a.tarea || a.descripcion || "")}</p></div>`;
     return `<div class="det">
-      <div class="det-h">
-        <div><span class="tag" style="background:${tipoMeta(a.tipo).color}">${esc(tipoMeta(a.tipo).label)}</span>
-             <b class="cod">${esc(a.codigo)}</b></div>
-        <span class="est">${esc(ESTADOS[a.estado]?.label || a.estado)}</span>
+      <div class="top">
+        <div class="sol">${esPrev ? "Orden" : "Solicitud"}: <b>${esc(a.codigo)}</b></div>
+        <div class="tipo">Tipo: <span class="tag" style="background:${color}">${esc(tipoMeta(a.tipo).label)}</span></div>
+        <div class="estado" style="background:${colorEstado}">${esc(ESTADOS[a.estado]?.label || a.estado)}</div>
       </div>
-      <h3>${esc(a.tarea)}</h3>
-      <p class="ubi">${esc(ubicacionTexto(data.sedes, a))}</p>
-
-      <div class="grid">
-        ${linea("Responsable", a.tipo === "servicio" ? (a.proveedor || "—") : usuarioNombre(data.usuarios, a.tecnicoId))}
-        ${linea("Programada", a.fechaProgramada)}
-        ${a.solicitanteId ? linea("Solicitó", `${usuarioNombre(data.usuarios, a.solicitanteId)} · ${a.fecha || ""}`) : ""}
-        ${a.criticidad ? linea("Criticidad", CRITICIDAD[a.criticidad].label) : ""}
-        ${a.frecuencia ? linea("Frecuencia", a.frecuencia) : ""}
-        ${a.categoria ? linea("Categoría", a.categoria) : ""}
-        ${linea("Tiempo", `${t.txt} (${t.real ? "real" : "estimado"})`)}
-        ${a.fechaCompletada ? linea("Cierre", `${a.fechaCompletada}${a.horaCompletada ? " · " + a.horaCompletada : ""}`) : ""}
-        ${costo > 0 ? linea("Costo", money(costo)) : ""}
-        ${a.calificacion ? linea("Calificación", "★".repeat(a.calificacion) + "☆".repeat(5 - a.calificacion)) : ""}
+      <div class="sede-fila">
+        <div><b class="sede">${esc(sedeNombre(data.sedes, a.sedeId))}</b> <span class="arbol">${esc(ubicacionTexto(data.sedes, a).split(" · ").slice(0, -1).join(" · "))}</span></div>
+        ${esPrev ? "" : `<div class="arbol">Fecha solicitud: ${esc(cuando(a.fecha, a.hora))}</div>`}
       </div>
-
-      ${checklistHTML(a.checklist)}
-      ${fotosHTML(a)}
-      ${/* Sin historial de modificaciones (reprogramaciones, bitácora): ocupa espacio */ ""}
-      ${a.resolucion ? `<div class="blk"><h4>Resolución</h4><p>${esc(a.resolucion)}</p></div>` : ""}
-      ${consumos ? `<div class="blk"><h4>Consumo de bodega</h4><table class="mini"><tbody>${consumos}</tbody></table></div>` : ""}
-      ${materiales ? `<div class="blk"><h4>Materiales comprados (registro anterior)</h4><table class="mini"><tbody>${materiales}</tbody></table>${a.materialesLiquidados ? '<p class="mut">Solo consulta: su costo ya está incluido en el consumo de bodega.</p>' : ""}</div>` : ""}
-
-      <div class="firma">
-        <div><span></span><p>Ejecutado por</p></div>
-        <div><span></span><p>Recibido conforme</p></div>
+      <div class="cols">
+        <div class="col">
+          ${izquierda}
+          <div class="box datos">
+            <div><span>Responsable:</span> ${esc(a.tecnicoId ? usuarioNombre(data.usuarios, a.tecnicoId) : "—")}</div>
+            <div><span>Fecha programada:</span> ${esc(cuando(a.fechaProgramada))}</div>
+            <div><span>Fecha finalizada:</span> ${esc(cuando(a.fechaCompletada, a.horaCompletada))}</div>
+          </div>
+          <div class="box"><h4>Bitácora trabajos</h4>${registro || '<p class="vacio">Sin anotaciones</p>'}</div>
+          <div class="box"><h4 class="mat-h"><span>Materiales / servicios</span>${sinValores ? "" : `<span>Total: ${money(costo)}</span>`}</h4>
+            ${mat.length ? `<table class="mat"><tbody>${mat.map(([n, c, v]) => `<tr><td>${esc(n)}</td><td class="c">${esc(c)}</td><td class="r">${esc(dinero(v))}</td></tr>`).join("")}</tbody></table>` : '<p class="vacio">Sin materiales ni servicios</p>'}</div>
+        </div>
+        <div class="col">
+          ${cajaFotos("Fotos del solicitante", fotosSolicitudDe(a), 120)}
+          ${cajaFotos("Evidencia del técnico", fotosDe(a), 110)}
+        </div>
       </div>
     </div>`;
   }).join("");
@@ -12625,6 +12633,25 @@ ${FOTOS_CSS}
 .res .mut{font-size:6.5pt}
 .det{margin-bottom:8px}
 @media print{ .det{page-break-inside:avoid} }
+/* Ficha de la orden: encabezado, dos columnas (datos | fotos) */
+.det .top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
+.det .sol{font-size:11pt}.det .sol b{font-size:12pt}
+.det .tipo{font-size:9pt}
+.det .estado{color:#fff;font-weight:bold;font-size:8.5pt;padding:3px 12px;min-width:80px;text-align:center}
+.det .sede-fila{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px;border-bottom:1px solid #E3E0D8;padding-bottom:4px}
+.det .sede{font-size:11pt}.det .arbol{color:#787D85;font-size:8pt}
+.det .cols{display:grid;grid-template-columns:1.15fr 1fr;gap:6px;align-items:start}
+.det .col{display:flex;flex-direction:column;gap:6px;min-width:0}
+.det .box{border:1px dashed #8D939B;padding:5px 7px}
+.det .box h4{font-size:8.5pt;text-transform:uppercase;letter-spacing:.03em;margin-bottom:3px;color:#35383C}
+.det .box .desc{font-size:9pt;white-space:pre-wrap}
+.det .box .vacio{font-size:7.5pt;color:#8D939B}
+.det .plan{display:flex;justify-content:space-between;gap:8px;font-size:10pt}
+.det .datos div{font-size:8.5pt}.det .datos span{color:#787D85}
+.det .mat-h{display:flex;justify-content:space-between}
+.det .mat{width:100%;border-collapse:collapse}
+.det .mat td{padding:1px 3px;font-size:7.8pt;border-bottom:1px solid #EFEDE8;vertical-align:top}
+.det .mat td.c{width:22%;white-space:nowrap}.det .mat td.r{width:20%;text-align:right;white-space:nowrap}
 </style></head><body>
 <div class="hdr">
   <div><h1>${esc(meta.titulo)}</h1><p class="sub">${esc(meta.subtitulo)}</p></div>
@@ -13268,7 +13295,7 @@ function notificacionesDe(data, user) {
       .map((s) => ({
         id: s.id, codigo: s.codigo, sedeId: s.sedeId, esServicio: !!s.esServicio,
         texto: s.descripcion || tituloServicio(s), fecha: s.fechaCompletada, hora: s.horaCompletada || "",
-        nota: s.resolucion || "",
+        nota: resolucionDe(s),
       }));
   } else if (user.rol === "admin" || user.rol === "tecnico") {
     const sedes = user.rol === "tecnico" ? (user.sedeIds || []) : null;
