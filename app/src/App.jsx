@@ -5442,7 +5442,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const [momIni, setMomIni] = useState(null);
   const [mom, setMom] = useState(null);
   // Nada puede ocurrir antes de que exista la orden, ni (salvo iniciar) antes de que se inicie
-  const minCreacion = item.tipo === "correctivo" && item.fecha ? `${item.fecha} ${item.hora || "00:00"}` : item.createdAt ? `${item.createdAt} 00:00` : "";
+  // Los correctivos no pueden empezar antes de reportarse; un preventivo sí puede registrarse después de realizado (el técnico no lo activó a tiempo)
+  const minCreacion = item.tipo === "correctivo" && item.fecha ? `${item.fecha} ${item.hora || "00:00"}` : "";
   const minInicio = item.fechaInicio ? `${item.fechaInicio} ${item.horaInicio || "00:00"}` : minCreacion;
   const momIniOk = momentoOk(momIni, minCreacion);
   const momOk = momentoOk(mom, minInicio);
