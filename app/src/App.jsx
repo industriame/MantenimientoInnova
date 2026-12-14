@@ -15,7 +15,7 @@ import {
   QrCode, Wrench, ClipboardList, BarChart3, Plus, X, ChevronRight, ChevronDown,
   ChevronLeft, ChevronUp, AlertTriangle, CheckCircle2, Clock, DollarSign, Building2, Layers,
   Users, ShieldCheck, ArrowLeft, Download, Send, Trash2, Pencil, CalendarDays,
-  Filter, KeyRound, Eye, EyeOff, Camera, LogOut, TrendingUp, Wallet, Star, Info, RefreshCw, FileText, Search, Bell, ShoppingCart
+  Filter, KeyRound, Eye, EyeOff, Camera, LogOut, TrendingUp, Wallet, Star, Info, RefreshCw, FileText, Search, Bell, ShoppingCart, Columns3
 } from "lucide-react";
 import {
   BarChart, Bar, LineChart, Line, ReferenceLine, XAxis, YAxis, CartesianGrid,
@@ -1750,7 +1750,7 @@ function useAcciones(data, persist, usuario) {
       const lineas = [
         ...movimientos.filter((m) => !(explicaEstado && m.campo === CAMPOS_SEGUIDOS.estado))
           .map((m) => lineaRegistro(autor, `${m.campo}: ${m.antes} → ${m.despues}`, undefined, momento)),
-        ...((coment?.texto || "").trim() ? [lineaRegistro(autor, coment.texto, coment.etiqueta, momento)] : []),
+        ...((coment?.texto || "").trim() ? [lineaRegistro(autor, coment.texto, coment.etiqueta, momento, coment.minutos)] : []),
         ...(opciones.consumos?.length ? [lineaRegistro(autor, opciones.consumos.map((c) => `${c.art.nombre} × ${c.cantidad} ${c.art.unidad || "u"}`).join("; "), "consumo")] : []),
       ];
       /* Pedidos de material: se suman (o actualizan) sobre la lista más
@@ -3412,11 +3412,22 @@ const etiquetaDe = (label) => Object.values(ETIQUETAS_REGISTRO).find((e) => e.la
   || (label === "Requiere material" ? ETIQUETAS_REGISTRO.material : undefined);
 /* momento { fecha: "AAAA-MM-DD", hora: "HH:MM" }: cuándo ocurrió de verdad lo que se anota
    (por defecto, ahora). Así la bitácora sigue la línea de tiempo real aunque se llene después. */
-function lineaRegistro(autor, texto, etiqueta, momento) {
+function lineaRegistro(autor, texto, etiqueta, momento, minutos) {
   const cuando = momento?.fecha ? new Date(`${momento.fecha}T${momento.hora || "00:00"}:00`) : new Date();
   const [y, m, d] = fmtDate(cuando).split("-");
   const tag = etiqueta ? `[${ETIQUETAS_REGISTRO[etiqueta]?.label || etiqueta}] ` : "";
-  return `${d}/${m}/${y} ${fmtHora(cuando)} · ${autor || "Sistema"} · ${tag}${String(texto || "").replace(/\s*\n+\s*/g, " ").trim()}`;
+  const tiempo = Number(minutos) > 0 ? `(${Math.round(Number(minutos))} min) ` : "";
+  return `${d}/${m}/${y} ${fmtHora(cuando)} · ${autor || "Sistema"} · ${tag}${tiempo}${String(texto || "").replace(/\s*\n+\s*/g, " ").trim()}`;
+}
+/* Tiempo trabajado: lo anota el técnico en cada avance o cierre, entre paréntesis al inicio del texto
+   de la línea de la bitácora ("(45 min) ..."). El total de la orden es la suma de sus líneas. */
+const RE_MINUTOS = /^\((\d+) min\) ?/;
+const minutosTrabajadosDe = (item) => leerRegistro(item?.observaciones).reduce((a, e) => a + (e.minutos || 0), 0);
+function fmtMin(min) {
+  const m = Math.round(Number(min) || 0);
+  if (m <= 0) return "—";
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
 }
 /* Programar con una fecha que ya pasó no es un hecho de hoy: en la línea de tiempo cuenta la fecha programada. */
 const momentoDeProgramacion = (fecha) => (fecha && fecha < fmtDate(new Date()) ? { fecha, hora: "00:00" } : undefined);
@@ -3435,7 +3446,11 @@ function leerRegistro(obs) {
   String(obs || "").split("\n").forEach((l) => {
     if (!l.trim()) return;
     const m = l.match(RE_LINEA_REGISTRO);
-    if (m) { entradas.push({ fecha: m[1], autor: m[2], etiqueta: m[3] || "", texto: m[4] }); return; }
+    if (m) {
+      const t = m[4].match(RE_MINUTOS);
+      entradas.push({ fecha: m[1], autor: m[2], etiqueta: m[3] || "", texto: t ? m[4].slice(t[0].length) : m[4], minutos: t ? Number(t[1]) : 0 });
+      return;
+    }
     // Texto libre de antes del registro: se agrupa en una sola entrada
     const ult = entradas[entradas.length - 1];
     if (ult?.anterior) ult.texto += `\n${l}`;
@@ -3447,7 +3462,7 @@ function leerRegistro(obs) {
 /* Vuelve a armar el texto del registro a partir de sus entradas. */
 function textoRegistro(entradas) {
   return entradas.map((e) => (e.anterior ? e.texto
-    : `${e.fecha} · ${e.autor} · ${e.etiqueta ? `[${e.etiqueta}] ` : ""}${String(e.texto || "").replace(/\s*\n+\s*/g, " ").trim()}`)).join("\n");
+    : `${e.fecha} · ${e.autor} · ${e.etiqueta ? `[${e.etiqueta}] ` : ""}${e.minutos > 0 ? `(${Math.round(e.minutos)} min) ` : ""}${String(e.texto || "").replace(/\s*\n+\s*/g, " ").trim()}`)).join("\n");
 }
 
 /* Material pedido en la orden ("Requiere material"), cada pedido con su
@@ -3677,11 +3692,19 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
               )}
               <textarea autoFocus value={editando.texto} onChange={(ev) => setEditando({ ...editando, texto: ev.target.value })} rows={2}
                 className={`${inputCls} resize-none bg-white text-xs`} style={inputStyle} />
+              {!e.anterior && (
+                <label className="flex items-center gap-1.5 text-[10px]" style={cSlate}>
+                  Tiempo trabajado (min)
+                  <input type="number" min="0" step="5" inputMode="numeric" value={editando.minutos}
+                    onChange={(ev) => setEditando({ ...editando, minutos: ev.target.value })}
+                    className="w-20 border rounded-md px-1.5 py-1 text-[11px] bg-white" style={inputStyle} />
+                </label>
+              )}
               <div className="flex gap-1.5">
                 <button type="button" onClick={() => setEditando(null)} className="flex-1 py-1 rounded-md text-[11px] font-semibold border bg-white"
                   style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Cancelar</button>
                 <button type="button" disabled={!editando.texto.trim()}
-                  onClick={() => guardar(todas.map((x, j) => (j === e.i ? { ...x, texto: editando.texto.trim(), etiqueta: editando.etiqueta } : x)))}
+                  onClick={() => guardar(todas.map((x, j) => (j === e.i ? { ...x, texto: editando.texto.trim(), etiqueta: editando.etiqueta, minutos: Math.max(0, Math.round(Number(editando.minutos) || 0)) } : x)))}
                   className="flex-1 py-1 rounded-md text-[11px] font-semibold text-white disabled:opacity-40" style={{ background: COLORS.charcoal }}>
                   Guardar corrección
                 </button>
@@ -3694,6 +3717,7 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
             <p className="flex-1 min-w-0 text-[11px] leading-snug break-words whitespace-pre-wrap" style={cChar}>
               <span style={cSlate}>{e.anterior ? "Anterior" : `${e.fecha.slice(0, 5)} ${e.fecha.slice(11)} · ${e.autor.split(" ")[0]}`} · </span>
               {e.etiqueta && <b style={{ color: et?.color || COLORS.slate }}>[{e.etiqueta}] </b>}
+              {e.minutos > 0 && <span className="font-semibold" style={{ color: COLORS.verde }}>⏱ {fmtMin(e.minutos)} · </span>}
               {e.texto}
             </p>
             {onEditar && (borrando === e.i ? (
@@ -3705,7 +3729,7 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
             ) : (
               <>
                 <button type="button" title="Corregir" className={icono}
-                  onClick={() => { setBorrando(null); setEditando({ i: e.i, texto: e.texto, etiqueta: e.etiqueta || "" }); }}>
+                  onClick={() => { setBorrando(null); setEditando({ i: e.i, texto: e.texto, etiqueta: e.etiqueta || "", minutos: e.minutos ? String(e.minutos) : "" }); }}>
                   <Pencil size={11} color={COLORS.slate} />
                 </button>
                 <button type="button" title="Borrar" className={icono} onClick={() => { setEditando(null); setBorrando(e.i); }}>
@@ -3724,11 +3748,11 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
 const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:7.8pt;margin-top:2px}
 .reg td{padding:2.5px 4px;border-bottom:1px solid #EFEDE8;vertical-align:top}
 .reg .reg-f{width:24%;color:#8D939B;font-size:7pt;white-space:nowrap}`;
-function registroHTML(texto, esc) {
+function registroHTML(texto, esc, sinTiempo = false) {
   const entradas = leerRegistro(texto).map((e, i) => ({ ...e, i }))
     .sort((a, b) => (claveRegistro(a) < claveRegistro(b) ? -1 : claveRegistro(a) > claveRegistro(b) ? 1 : a.i - b.i));
   if (!entradas.length) return "";
-  return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}<br>${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
+  return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}<br>${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${e.minutos > 0 && !sinTiempo ? `⏱ ${fmtMin(e.minutos)} · ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 }
 
 /* Lista de materiales que hacen falta: del kardex (aunque no haya
@@ -5370,28 +5394,47 @@ const momentoOk = (m, minimo) => {
   const k = claveMomento(m);
   return k <= claveMomento(ahoraMomento()) && (!minimo || k >= minimo);
 };
-function MomentoRegistro({ valor, onChange, minimo, etiqueta = "Fecha y hora del registro" }) {
+function MomentoRegistro({ valor, onChange, minimo, etiqueta = "Fecha y hora del registro", tiempo }) {
   const efectivo = valor || ahoraMomento();
   const ok = momentoOk(valor, minimo);
+  const campo = "border rounded-md px-1.5 py-1 text-xs bg-white";
   return (
-    <div className="rounded-md p-2 space-y-1" style={{ background: COLORS.cream }}>
+    <div className="rounded-md px-2 py-1.5 space-y-1" style={{ background: COLORS.cream }}
+      title="Es la fecha y hora que queda en la bitácora. Cámbiala si ya lo hiciste y lo registras después. El tiempo es solo lo que trabajaste; las esperas no cuentan.">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>{etiqueta}</span>
+        <span className="text-[9px] font-semibold uppercase tracking-wide" style={cSlate}>
+          {etiqueta}{tiempo ? ` · Tiempo trabajado (min)${tiempo.requerido ? " *" : ""}` : ""}
+        </span>
         {valor && <button type="button" onClick={() => onChange(null)} className="text-[10px] font-semibold" style={cOrange}>Usar ahora</button>}
       </div>
-      <div className="flex gap-1.5">
+      <div className="flex gap-1.5 items-center">
         <input type="date" value={efectivo.fecha} min={minimo ? minimo.slice(0, 10) : undefined} max={fmtDate(new Date())}
           onChange={(e) => onChange({ ...efectivo, fecha: e.target.value })}
-          className="flex-1 min-w-0 border rounded-md px-1.5 py-1.5 text-xs bg-white" style={inputStyle} />
+          className={`flex-1 min-w-0 ${campo}`} style={inputStyle} />
         <input type="time" value={efectivo.hora} onChange={(e) => onChange({ ...efectivo, hora: e.target.value })}
-          className="w-24 border rounded-md px-1.5 py-1.5 text-xs bg-white" style={inputStyle} />
+          className={`w-[88px] ${campo}`} style={inputStyle} />
+        {tiempo && (
+          <input type="number" min="0" step="5" inputMode="numeric" value={tiempo.valor} onChange={(e) => tiempo.onChange(e.target.value)}
+            placeholder="min" aria-label="Tiempo trabajado en minutos" className={`w-16 ${campo}`} style={inputStyle} />
+        )}
       </div>
-      <p className="text-[10px]" style={{ color: ok ? COLORS.slate : COLORS.rojo }}>
-        {ok ? "Es la fecha y hora que queda en la bitácora. Cámbiala si ya lo hiciste y lo registras después."
-          : minimo && claveMomento(efectivo) < minimo
+      {tiempo && (tiempo.sugerido > 0 || tiempo.acumulado > 0) && (
+        <p className="text-[10px] flex items-center gap-2 flex-wrap" style={cSlate}>
+          {tiempo.sugerido > 0 && (
+            <button type="button" onClick={() => tiempo.onChange(String(tiempo.sugerido))} className="font-semibold" style={cOrange}>
+              Usar {fmtMin(tiempo.sugerido)} (desde el último registro)
+            </button>
+          )}
+          {tiempo.acumulado > 0 && <span>Llevas {fmtMin(tiempo.acumulado)} en esta orden</span>}
+        </p>
+      )}
+      {!ok && (
+        <p className="text-[10px]" style={{ color: COLORS.rojo }}>
+          {minimo && claveMomento(efectivo) < minimo
             ? `No puede ser anterior a ${fmtDMY(minimo.slice(0, 10))} ${minimo.slice(11)}.`
             : "No puede ser posterior a la fecha y hora actuales."}
-      </p>
+        </p>
+      )}
     </div>
   );
 }
@@ -5471,6 +5514,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   // Fecha y hora de cada actualización de estado (null = ahora): iniciar, y avance / reprogramar / en espera / finalizar
   const [momIni, setMomIni] = useState(null);
   const [mom, setMom] = useState(null);
+  const [minTrab, setMinTrab] = useState("");   // tiempo trabajado en esta actualización (minutos), lo digita el técnico
   // Nada puede ocurrir antes de que exista la orden, ni (salvo iniciar) antes de que se inicie
   // Los correctivos no pueden empezar antes de reportarse; un preventivo sí puede registrarse después de realizado (el técnico no lo activó a tiempo)
   const minCreacion = item.tipo === "correctivo" && item.fecha ? `${item.fecha} ${item.hora || "00:00"}` : "";
@@ -5597,9 +5641,20 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
     .filter((u) => u.usar && cantNum(u.cantidad) > 0)
     .map((u) => ({ art: stock.find((a) => a.id === u.stockId), cantidad: cantNum(u.cantidad), necId: u.necId }))
     .filter((c) => c.art) : [];
+  const minutosTrab = Math.max(0, Math.round(Number(minTrab) || 0));
+  /* Ayuda para llenar el tiempo: lo transcurrido desde el último registro de trabajo (o el inicio) hasta el
+     momento de este registro. Es solo una sugerencia; el técnico digita lo que de verdad trabajó. */
+  const sugeridoMin = (() => {
+    const ref = [aMs(item.fechaInicio, item.horaInicio),
+      ...leerRegistro(item.observaciones).filter((e) => ["Inicio", "Avance", "Reprogramada"].includes(e.etiqueta)).map((e) => msDeRegistro(e.fecha))]
+      .filter((x) => x != null).sort((a, b) => b - a)[0];
+    const fin = mom?.fecha ? aMs(mom.fecha, mom.hora) : new Date().getTime();
+    if (ref == null || fin == null || fin <= ref) return 0;
+    return Math.min(Math.round((fin - ref) / 60000 / 5) * 5, 600);
+  })();
   const valido = !!tipo && !enviando && (
     tipo === "material" ? mats.length > 0
-    : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0 && momOk
+    : tipo === "finalizada" ? !!texto.trim() && checklistPend === 0 && momOk && minutosTrab > 0
       && sinEntregar.every((n) => noReq.includes(n.id)) && (!paliativa || !!falta.trim())
     : tipo === "avance" ? !!texto.trim() && momOk
     // Reprogramar: qué se hizo / qué falta y la fecha en que se sigue
@@ -5622,7 +5677,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const limpiar = (msg) => {
     setTipo(""); setTexto(""); setMateriales([]); setMotivo(MOTIVOS_ESPERA[0]);
     setNuevaFecha(""); setConfirmar(false); setUsados([]); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]);
-    setObsServ(""); setModoServ("espera"); setHecho(msg); setMom(null);
+    setObsServ(""); setModoServ("espera"); setHecho(msg); setMom(null); setMinTrab("");
     setTimeout(() => setHecho(""), 2500);
   };
 
@@ -5684,8 +5739,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         };
         await acciones.updateActividad(item, patch, {
           comentario: paliativa
-            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaServ}`, etiqueta: "paliativa", momento: mom || undefined }
-            : { texto: `${t}${notaMat}${notaServ}`, etiqueta: "finalizada", momento: mom || undefined },
+            ? { texto: `${t} · Falta para la solución definitiva: ${falta.trim()}${notaMat}${notaServ}`, etiqueta: "paliativa", momento: mom || undefined, minutos: minutosTrab }
+            : { texto: `${t}${notaMat}${notaServ}`, etiqueta: "finalizada", momento: mom || undefined, minutos: minutosTrab },
           ...(paliativa ? { derivar: { pendiente: falta.trim() } } : {}),
           ...conc,
         });
@@ -5736,7 +5791,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       }
       // Planificar antes de agendar: la orden no cambia de estado ni de fecha
       await acciones.updateActividad(item, soloPlanificar ? {} : patch, {
-        comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo, momento: ["avance", "continua", "espera"].includes(tipo) ? (mom || undefined) : undefined } : null, necesidades, ...conc,
+        comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo, momento: ["avance", "continua", "espera"].includes(tipo) ? (mom || undefined) : undefined,
+          minutos: ["avance", "continua"].includes(tipo) ? minutosTrab : 0 } : null, necesidades, ...conc,
       });
       if (soloPlanificar) { limpiar(""); onFinalizada?.(); return; }
       limpiar(tipo === "material" ? (soloBodega ? "Planificado de bodega: se descuenta al finalizar"
@@ -5951,7 +6007,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
         </Field>
       )}
       {["avance", "continua", "espera", "finalizada"].includes(tipo) && (
-        <MomentoRegistro valor={mom} onChange={(m) => { setMom(m); setConfirmar(false); }} minimo={minInicio} />
+        <MomentoRegistro valor={mom} onChange={(m) => { setMom(m); setConfirmar(false); }} minimo={minInicio}
+          tiempo={tipo === "espera" ? undefined : { valor: minTrab, onChange: setMinTrab, sugerido: sugeridoMin, requerido: tipo === "finalizada", acumulado: minutosTrabajadosDe(item) }} />
       )}
       {(tipo === "continua" || tipo === "avance") && sinEntregar.length > 0 ? (
         <p className="text-[11px] rounded-md p-2" style={{ background: `${COLORS.ambar}14`, color: COLORS.charcoal }}>
@@ -9015,7 +9072,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         titulo: o.tarea || "", criticidad: "", responsable: nombreDe(o.tecnicoId), tecnicoId: o.tecnicoId || "",
         fSol: o.createdAt || "", fProg: o.fechaProgramada || "", estado: o.estado, motivoEspera: o.motivoEspera,
         valor: v.total + valorLineas(o), valorServ: valorLineas(o), desglose: v, cierre: o.cierre, lineas: lineasDe(o),
-        calif: 0, mtta: null, mttr: null, raw: o,    // MTTA y MTTR son solo de las correctivas
+        calif: 0, mtta: null, mttr: null, minutos: minutosTrabajadosDe(o), tEst: minutosDe(o), raw: o,    // MTTA y MTTR son solo de las correctivas
       });
     });
     if (esAdmin) {
@@ -9036,7 +9093,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       titulo: s.descripcion || "", criticidad: s.criticidad || "", responsable: nombreDe(s.tecnicoId), tecnicoId: s.tecnicoId || "",
       fSol: s.fecha || "", fProg: s.fechaProgramada || "", estado: s.estado, motivoEspera: s.motivoEspera,
       valor: v.total + valorLineas(s), valorServ: valorLineas(s), desglose: v, cierre: s.cierre, lineas: lineasDe(s), origenCodigo: s.origenCodigo,
-      calif: Number(s.calificacion) || 0, ...tiemposOrden(s, "correctivo"), raw: s,
+      calif: Number(s.calificacion) || 0, ...tiemposOrden(s, "correctivo"), minutos: minutosTrabajadosDe(s), tEst: minutosDe(s), raw: s,
     });
   });
   /* ---- Rango de fechas y tarjetas ---- */
@@ -9072,7 +9129,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     codigo: (x) => x.codigo || "~", tipo: (x) => x.tipo, sede: (x) => sedeNombre(data.sedes, x.sedeId),
     titulo: (x) => x.titulo.toLowerCase(), crit: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0),
     fProg: (x) => x.fProg || "9999", valor: (x) => x.valor, serv: (x) => (x.lineas || []).length,
-    calif: (x) => (califEstado(x) === "pend" ? -1 : x.calif), mtta: (x) => x.mtta ?? 9e15, mttr: (x) => x.mttr ?? 9e15,
+    calif: (x) => (califEstado(x) === "pend" ? -1 : x.calif), tEst: (x) => x.tEst || 0, tReal: (x) => x.minutos || 0, mtta: (x) => x.mtta ?? 9e15, mttr: (x) => x.mttr ?? 9e15,
     estado: (x) => `${atrasada(x) ? 0 : 1}${String(ESTADOS_FILTRO.indexOf(x.estado)).padStart(2, "0")}${x.fProg || "9999"}`,
   };
   // Calificación: solo las solicitudes completadas se califican
@@ -9148,7 +9205,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       ].filter(Boolean).join(" · ");
       const html = construirReporteHTML(items, data, {
         titulo: "Actividades", subtitulo: filtros, emitido: `${fmtDate(new Date())} ${fmtHora(new Date())}`,
-      }, { valorDe: (a) => valores.get(a.id) || 0, sinValores: !verValor });
+      }, { valorDe: (a) => valores.get(a.id) || 0, sinValores: !verValor, sinTiempo: esCliente });
       descargar(await generarPDF(html, { onProgreso: setPdf }), `actividades-${fmtDate(new Date())}.pdf`);
     } catch (e) { console.error("[pdf]", e); } finally { setPdf(""); }
   };
@@ -9190,18 +9247,31 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   };
 
   /* ---- Piezas de la tabla: letra y espacios compactos, columnas que se ajustan ---- */
-  const COLUMNAS = [
+  const COLUMNAS_TODAS = [
     { id: "codigo", w: 78 }, { id: "tipo", w: 78 }, { id: "sede", w: 112 }, { id: "titulo", w: 250 }, { id: "crit", w: 74 },
     { id: "fProg", w: 88 }, { id: "estado", w: 100 }, { id: "serv", w: 70 },
     ...(verValor ? [{ id: "valor", w: 96 }] : []),
-    { id: "calif", w: 96 }, { id: "mtta", w: 72 }, { id: "mttr", w: 72 }, { id: "acc", w: 120 },
+    { id: "calif", w: 96 }, ...(!esCliente ? [{ id: "tEst", w: 62 }, { id: "tReal", w: 62 }] : []), { id: "mtta", w: 72 }, { id: "mttr", w: 72 }, { id: "acc", w: 120 },
   ];
-  const { anchos, arrastrar, restablecer } = useAnchosColumnas(`actividades-${rol}`, Object.fromEntries(COLUMNAS.map((c) => [c.id, c.w])));
+  const ROTULO_COL = { tipo: "Tipo", sede: "Sede", titulo: "Descripción / Trabajo", crit: "Criticidad", fProg: "F. programada", estado: "Estado", serv: "Servicio",
+    valor: "Valor", calif: "Calificación", tEst: "T_Est (tiempo estimado)", tReal: "T_Real (tiempo trabajado)", mtta: "MTTA", mttr: "MTTR" };
+  // Columnas que se ocultan a gusto de cada usuario (se recuerdan en este navegador)
+  const llaveOcultas = `columnas-ocultas:actividades-${rol}`;
+  const [ocultas, setOcultas] = useState(() => { try { return JSON.parse(localStorage.getItem(llaveOcultas) || "[]"); } catch { return []; } });
+  const [menuCols, setMenuCols] = useState(false);
+  const alternarCol = (id) => setOcultas((o) => {
+    const n = o.includes(id) ? o.filter((x) => x !== id) : [...o, id];
+    try { localStorage.setItem(llaveOcultas, JSON.stringify(n)); } catch { /* sin almacenamiento */ }
+    return n;
+  });
+  const mostrar = (id) => !ocultas.includes(id);
+  const COLUMNAS = COLUMNAS_TODAS.filter((c) => mostrar(c.id));
+  const { anchos, arrastrar, restablecer } = useAnchosColumnas(`actividades-${rol}`, Object.fromEntries(COLUMNAS_TODAS.map((c) => [c.id, c.w])));
   const anchoTotal = COLUMNAS.reduce((a, c) => a + (anchos[c.id] || c.w), 0);
   const th = "relative px-1.5 py-1 text-[8px] font-semibold uppercase tracking-wide text-left";
   const td = "px-1.5 py-0.5 align-top";
   // Encabezado: clic en el nombre ordena; el embudo filtra (varios valores, como en Excel); el borde derecho ajusta el ancho
-  const cab = (col, label, filtro, extra = "") => (
+  const cab = (col, label, filtro, extra = "") => !mostrar(col) ? null : (
     <th className={`${th} ${extra}`} style={{ ...cSlate, width: anchos[col] }}>
       <span className="inline-flex items-center gap-1 max-w-full">
         <button type="button" onClick={() => setOrden((o) => ({ col, asc: o.col === col ? !o.asc : true }))}
@@ -9319,6 +9389,25 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       <div className="flex items-center justify-end gap-3 -mb-1">
         {pendCalif > 0 && <span className="text-[10px]" style={cSlate}>{pendCalif} pendiente(s) de calificar</span>}
         <button type="button" onClick={restablecer} className="text-[10px] font-semibold" style={cSlate} title="Volver al ancho original de las columnas">Restablecer columnas</button>
+        <div className="relative">
+          <button type="button" onClick={() => setMenuCols((v) => !v)} aria-expanded={menuCols}
+            className="flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-md border bg-white" style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+            <Columns3 size={11} /> Columnas{ocultas.length ? ` (${COLUMNAS_TODAS.length - 2 - ocultas.filter((id) => COLUMNAS_TODAS.some((c) => c.id === id)).length}/${COLUMNAS_TODAS.length - 2})` : ""}
+          </button>
+          {menuCols && (
+            <div className="absolute right-0 z-30 mt-1 w-56 rounded-md border bg-white shadow-lg p-2 space-y-0.5" style={{ borderColor: COLORS.line }}>
+              <p className="text-[9px] font-semibold uppercase tracking-wide px-1 pb-1" style={cSlate}>Campos a mostrar</p>
+              {COLUMNAS_TODAS.filter((c) => ROTULO_COL[c.id]).map((c) => (
+                <label key={c.id} className="flex items-center gap-2 px-1 py-0.5 text-[11px] cursor-pointer rounded hover:bg-black/5" style={cChar}>
+                  <input type="checkbox" checked={mostrar(c.id)} onChange={() => alternarCol(c.id)} />
+                  {ROTULO_COL[c.id]}
+                </label>
+              ))}
+              <button type="button" onClick={() => { setOcultas([]); try { localStorage.removeItem(llaveOcultas); } catch { /* sin almacenamiento */ } }}
+                className="w-full text-left text-[10px] font-semibold px-1 pt-1" style={cOrange}>Mostrar todas</button>
+            </div>
+          )}
+        </div>
       </div>
       <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
         <table className="text-[9.6px] leading-tight text-left" style={{ tableLayout: "fixed", width: anchoTotal, minWidth: "100%" }}>
@@ -9335,6 +9424,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               {cab("serv", "Servicio", filtroLista("serv", "Servicio"))}
               {verValor && cab("valor", "Valor", filtroLista("valor", "Valor"), "text-right")}
               {cab("calif", "Calificación", filtroLista("calif", "Calificación"))}
+              {!esCliente && cab("tEst", "T_Est")}
+              {!esCliente && cab("tReal", "T_Real")}
               {cab("mtta", "MTTA")}
               {cab("mttr", "MTTR")}
               <th className={th} style={{ width: anchos.acc }} />
@@ -9353,32 +9444,46 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                     {r.codigo || <span style={cSlate}>—</span>}
                     {r.origenCodigo && <span className="block text-[7.2px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
                   </td>
-                  <td className={td}>{mini(<TipoChip tipo={r.tipo} />)}</td>
-                  <td className={`${td} break-words`} style={cChar}>
-                    {sedeNombre(data.sedes, r.sedeId)}
-                    <span className="block text-[8px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
-                  </td>
-                  <td className={`${td} break-words`} style={cChar}>
-                    {r.titulo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
-                    {r.cierre === "paliativo" && <span className="text-[7.2px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
-                  </td>
-                  <td className={td}>
-                    {r.criticidad && CRITICIDAD[r.criticidad] ? mini(<Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip>) : <span style={cSlate}>—</span>}
-                  </td>
-                  <td className={`${td} break-words`} style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
-                    {r.fProg || "—"}
-                    {atrasada(r) && <span className="block text-[7.2px]">{diasAtraso(r)} día(s) de atraso</span>}
-                  </td>
-                  <td className={td}>{mini(<EstadoChip estado={r.estado} motivo={r.motivoEspera} />)}</td>
-                  <td className={td}>
-                    {r.lineas?.length > 0 ? (
-                      <span className="inline-flex flex-col leading-tight" title={r.lineas.map((l) => `${l.tipo}: ${l.detalle}`).join("\n")}>
-                        <span className="text-[8px] font-bold uppercase tracking-wide" style={{ color: TIPO_SERVICIO_COLOR }}>Servicio{r.lineas.length > 1 ? ` ×${r.lineas.length}` : ""}</span>
-                        {esAdmin && r.lineas.some((l) => l.estado === "por_valorar") && <span className="text-[7.2px]" style={{ color: COLORS.ambar }}>por valorar</span>}
-                      </span>
-                    ) : <span style={cSlate}>—</span>}
-                  </td>
-                  {verValor && (
+                  {mostrar("tipo") && (
+                    <td className={td}>{mini(<TipoChip tipo={r.tipo} />)}</td>
+                  )}
+                  {mostrar("sede") && (
+                    <td className={`${td} break-words`} style={cChar}>
+                      {sedeNombre(data.sedes, r.sedeId)}
+                      <span className="block text-[8px]" style={cSlate}>{r.ubicacion.split(" · ").slice(0, -1).join(" · ")}</span>
+                    </td>
+                  )}
+                  {mostrar("titulo") && (
+                    <td className={`${td} break-words`} style={cChar}>
+                      {r.titulo || <span style={{ color: COLORS.orange }}>Sin definir</span>}
+                      {r.cierre === "paliativo" && <span className="text-[7.2px] font-semibold block" style={{ color: COLORS.ambar }}>Paliativa</span>}
+                    </td>
+                  )}
+                  {mostrar("crit") && (
+                    <td className={td}>
+                      {r.criticidad && CRITICIDAD[r.criticidad] ? mini(<Chip color={CRITICIDAD[r.criticidad].color}>{CRITICIDAD[r.criticidad].label}</Chip>) : <span style={cSlate}>—</span>}
+                    </td>
+                  )}
+                  {mostrar("fProg") && (
+                    <td className={`${td} break-words`} style={atrasada(r) ? { color: COLORS.rojo, fontWeight: 600 } : cSlate}>
+                      {r.fProg || "—"}
+                      {atrasada(r) && <span className="block text-[7.2px]">{diasAtraso(r)} día(s) de atraso</span>}
+                    </td>
+                  )}
+                  {mostrar("estado") && (
+                    <td className={td}>{mini(<EstadoChip estado={r.estado} motivo={r.motivoEspera} />)}</td>
+                  )}
+                  {mostrar("serv") && (
+                    <td className={td}>
+                      {r.lineas?.length > 0 ? (
+                        <span className="inline-flex flex-col leading-tight" title={r.lineas.map((l) => `${l.tipo}: ${l.detalle}`).join("\n")}>
+                          <span className="text-[8px] font-bold uppercase tracking-wide" style={{ color: TIPO_SERVICIO_COLOR }}>Servicio{r.lineas.length > 1 ? ` ×${r.lineas.length}` : ""}</span>
+                          {esAdmin && r.lineas.some((l) => l.estado === "por_valorar") && <span className="text-[7.2px]" style={{ color: COLORS.ambar }}>por valorar</span>}
+                        </span>
+                      ) : <span style={cSlate}>—</span>}
+                    </td>
+                  )}
+                  {verValor && mostrar("valor") && (
                     <td className={`${td} text-right`}>
                       {r.valor > 0 ? <b style={cOrange}>{money(r.valor)}</b> : <span style={cSlate}>—</span>}
                       {(r.desglose?.total > 0 || r.valorServ > 0) && (
@@ -9388,16 +9493,31 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                       )}
                     </td>
                   )}
-                  <td className={td} title={r.raw?.comentarioCalif || undefined}>
-                    {ce === "na" ? <span style={cSlate}>—</span>
-                      : esCliente ? (
-                        <Estrellas valor={r.calif} size={11}
-                          onChange={(n) => { setCalifPrevia(n); setVerSol(r.id); }} />
-                      ) : ce === "pend" ? mini(<Chip color={COLORS.ambar}>Pendiente</Chip>)
-                      : <Estrellas valor={r.calif} size={10} readOnly />}
-                  </td>
-                  <td className={`${td} whitespace-nowrap`} style={cChar}>{fmtTiempo(r.mtta)}</td>
-                  <td className={`${td} whitespace-nowrap`} style={cChar}>{fmtTiempo(r.mttr)}</td>
+                  {mostrar("calif") && (
+                    <td className={td} title={r.raw?.comentarioCalif || undefined}>
+                      {ce === "na" ? <span style={cSlate}>—</span>
+                        : esCliente ? (
+                          <Estrellas valor={r.calif} size={11}
+                            onChange={(n) => { setCalifPrevia(n); setVerSol(r.id); }} />
+                        ) : ce === "pend" ? mini(<Chip color={COLORS.ambar}>Pendiente</Chip>)
+                        : <Estrellas valor={r.calif} size={10} readOnly />}
+                    </td>
+                  )}
+                  {!esCliente && mostrar("tEst") && (
+                    <td className={`${td} whitespace-nowrap`} style={cSlate} title="Tiempo estimado de la actividad">{r.tEst > 0 ? fmtMin(r.tEst) : "—"}</td>
+                  )}
+                  {!esCliente && mostrar("tReal") && (
+                    <td className={`${td} whitespace-nowrap font-semibold`} title={r.tEst > 0 && r.minutos > 0 ? `Desviación: ${r.minutos - r.tEst > 0 ? "+" : ""}${fmtMin(Math.abs(r.minutos - r.tEst)) === "—" ? "0 min" : fmtMin(Math.abs(r.minutos - r.tEst))} frente al estimado` : "Tiempo trabajado según las actualizaciones"}
+                      style={{ color: r.minutos > 0 && r.tEst > 0 ? (r.minutos > r.tEst ? COLORS.rojo : COLORS.verde) : COLORS.charcoal }}>
+                      {r.minutos > 0 ? fmtMin(r.minutos) : "—"}
+                    </td>
+                  )}
+                  {mostrar("mtta") && (
+                    <td className={`${td} whitespace-nowrap`} style={cChar}>{fmtTiempo(r.mtta)}</td>
+                  )}
+                  {mostrar("mttr") && (
+                    <td className={`${td} whitespace-nowrap`} style={cChar}>{fmtTiempo(r.mttr)}</td>
+                  )}
                   <td className={`${td} text-right`}>
                     <div className="flex items-center gap-1.5 justify-end flex-wrap">
                       {esCliente ? (
@@ -9425,14 +9545,16 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {visibles.length > 0 && (
             <tfoot>
               <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={8} className="px-1.5 py-1 text-[8.8px] font-semibold" style={cChar}>
+                <td colSpan={Math.max(1, COLUMNAS.filter((c) => ["codigo", "tipo", "sede", "titulo", "crit", "fProg", "estado", "serv"].includes(c.id)).length)} className="px-1.5 py-1 text-[8.8px] font-semibold" style={cChar}>
                   {visibles.length} actividad(es)
                   {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
                 </td>
-                {verValor && <td className="px-1.5 py-1 text-right font-bold" style={cOrange}>{money(totalVisible)}</td>}
-                <td />
-                <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttaProm)}</td>
-                <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttrProm)}</td>
+                {verValor && mostrar("valor") && <td className="px-1.5 py-1 text-right font-bold" style={cOrange}>{money(totalVisible)}</td>}
+                {mostrar("calif") && <td />}
+                {!esCliente && mostrar("tEst") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cSlate} title="Suma de lo filtrado">{fmtMin(visibles.reduce((a, r) => a + (r.tEst || 0), 0))}</td>}
+                {!esCliente && mostrar("tReal") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Suma de lo filtrado">{fmtMin(visibles.reduce((a, r) => a + (r.minutos || 0), 0))}</td>}
+                {mostrar("mtta") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttaProm)}</td>}
+                {mostrar("mttr") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttrProm)}</td>}
                 <td />
               </tr>
             </tfoot>
@@ -11574,7 +11696,7 @@ function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
     "Tipo", "Codigo", "Descripcion", "Sede", "Ubicacion", "Criticidad", "Estado",
     "Fecha solicitud", "Fecha programada", "Fecha cierre", "Hora cierre", "Responsable", "Solicitante", "Servicios",
     ...(conValores ? ["Valor materiales USD", "Valor servicios USD", "Valor total USD"] : []),
-    "Calificacion", "Comentario calificacion", "MTTA (h)", "MTTR (h)", "Observaciones", "Resolucion",
+    "Calificacion", "Comentario calificacion", "MTTA (h)", "MTTR (h)", "Tiempo trabajado (min)", "Observaciones", "Resolucion",
   ];
   const esc = (v) => {
     const t = String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
@@ -11593,7 +11715,7 @@ function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
       o.solicitanteId ? usuarioNombre(data.usuarios, o.solicitanteId) : "",
       servicios,
       ...(conValores ? [(r.desglose?.total || 0).toFixed(2), (r.valorServ || 0).toFixed(2), (r.valor || 0).toFixed(2)] : []),
-      r.calif || "", o.comentarioCalif || "", horas(r.mtta), horas(r.mttr), o.observaciones || "", resolucionDe(o),
+      r.calif || "", o.comentarioCalif || "", horas(r.mtta), horas(r.mttr), r.minutos || "", o.observaciones || "", resolucionDe(o),
     ].map(esc).join(",");
   });
 
@@ -12535,7 +12657,7 @@ const FOTOS_CSS = `.fotos{display:grid;gap:6px}
 .fotos img{display:block;max-width:100%;width:auto;height:auto}
 .fotos figcaption{font-size:6.8pt;color:#8D939B;margin-top:2px;text-align:center}`;
 
-function construirReporteHTML(items, data, meta, { valorDe, sinValores = false } = {}) {
+function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, sinTiempo = false } = {}) {
   // Valor de cada orden: por defecto lo consumido; la tabla de Actividades pasa el valor total.
   // sinValores (técnico): ninguna cifra de costo
   const costoActividad = sinValores ? () => 0 : (valorDe || costoActividadBase);
@@ -12582,7 +12704,7 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false }
     const mat = filasMatServ(a);
     const color = tipoMeta(a.tipo).color;
     const colorEstado = ESTADOS[a.estado]?.color || "#8D939B";
-    const registro = registroHTML(a.observaciones, esc);
+    const registro = registroHTML(a.observaciones, esc, sinTiempo);
     const izquierda = esPrev
       ? `<div class="box"><div class="plan"><b>${esc(a.tarea)}</b>${a.frecuencia ? `<span>Frecuencia: ${esc(a.frecuencia)}</span>` : ""}</div>
            ${a.categoria ? `<p class="mut">${esc(a.categoria)}</p>` : ""}
@@ -12605,6 +12727,7 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false }
             <div><span>Responsable:</span> ${esc(a.tecnicoId ? usuarioNombre(data.usuarios, a.tecnicoId) : "—")}</div>
             <div><span>Fecha programada:</span> ${esc(cuando(a.fechaProgramada))}</div>
             <div><span>Fecha finalizada:</span> ${esc(cuando(a.fechaCompletada, a.horaCompletada))}</div>
+            ${minutosTrabajadosDe(a) > 0 && !sinTiempo ? `<div><span>Tiempo trabajado:</span> ${esc(fmtMin(minutosTrabajadosDe(a)))}</div>` : ""}
           </div>
           <div class="box"><h4>Bitácora trabajos</h4>${registro || '<p class="vacio">Sin anotaciones</p>'}</div>
           <div class="box"><h4 class="mat-h"><span>Materiales / servicios</span>${sinValores ? "" : `<span>Total: ${money(costo)}</span>`}</h4>
