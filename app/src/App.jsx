@@ -8862,8 +8862,11 @@ function FiltroColumna({ tipo = "lista", opciones = [], valor, onChange, titulo 
 }
 
 /* ---- Indicadores de tiempo de una orden ----
-   MTTA (tiempo de atención): desde que se creó la orden hasta lo primero que
-   se hizo en ella (inicio, avance, planificación, servicio, reprogramación…).
+   MTTA (tiempo de atención): desde que se creó la orden hasta que se inicia
+   ("Iniciar orden"). Planificar, programar, pedir material o servicio y
+   reprogramar no cuentan: son preparación, no atención. Si la orden no tiene
+   inicio anotado (datos antiguos), se toma su primera anotación de trabajo
+   realizado: avance, reparación paliativa, resolución o cierre.
    MTTR (tiempo de reparación): desde que se creó hasta que se finalizó, sea
    definitiva o paliativa. Las fechas viven en texto, así que se arman con
    fecha y hora; sin hora se toma el inicio del día. */
@@ -8876,21 +8879,20 @@ const msDeRegistro = (f) => {
   const m = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}:\d{2})$/.exec(f || "");
   return m ? aMs(`${m[3]}-${m[2]}-${m[1]}`, m[4]) : null;
 };
-// Anotaciones de la bitácora que cuentan como "se hizo algo" en la orden
-// La reprogramación no cuenta: puede hacerse antes de iniciar la orden (cambiar de fecha no es atenderla)
-const ETIQUETAS_ATENCION = ["Inicio", "Avance", "Planificar", "Requiere material", "Requiere servicio",
-  "Reparación paliativa", "En espera", "Tarea larga", "Material usado", "Compra", "Resolución", "Finalizada"];
+// Anotaciones que prueban que ya se trabajó en la orden (la preparación no cuenta)
+const ETIQUETAS_ATENCION = ["Inicio", "Avance", "Reparación paliativa", "Resolución", "Finalizada"];
 function tiemposOrden(o, tipo) {
   const reg = leerRegistro(o.observaciones).filter((e) => !e.anterior && e.fecha);
   const registros = reg.map((e) => msDeRegistro(e.fecha)).filter((x) => x != null).sort((a, b) => a - b);
   const creacion = tipo === "preventivo" ? (registros[0] ?? aMs(o.createdAt)) : (aMs(o.fecha, o.hora) ?? registros[0] ?? null);
   const cierre = o.estado === "completada" ? aMs(o.fechaCompletada, o.horaCompletada) : null;
-  const acciones = [
-    aMs(o.fechaInicio, o.horaInicio),
+  const inicio = aMs(o.fechaInicio, o.horaInicio);
+  const trabajo = [
     ...reg.filter((e) => ETIQUETAS_ATENCION.includes(e.etiqueta)).map((e) => msDeRegistro(e.fecha)),
-    ...(o.necesidades || []).map((n) => aMs(n.fecha, n.hora)),
     cierre,
-  ].filter((x) => x != null && creacion != null && x >= creacion);
+  ];
+  // El inicio de la orden manda; sin él, la primera anotación de trabajo
+  const acciones = (inicio != null ? [inicio] : trabajo).filter((x) => x != null && creacion != null && x >= creacion);
   const primera = acciones.length ? Math.min(...acciones) : null;
   return {
     mtta: creacion != null && primera != null ? primera - creacion : null,
