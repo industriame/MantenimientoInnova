@@ -6613,20 +6613,6 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : "Observaciones y estado de la orden."}>
             <RegistroOrden texto={item.observaciones}
               onEditar={corrige ? (t) => acciones.updateActividad(item, { observaciones: t }, { sinRegistro: true }) : undefined} />
-            {rol !== "cliente" && (minutosDe(item) > 0 || minutosTrabajadosDe(item) > 0) && (() => {
-              const est = minutosDe(item), real = minutosTrabajadosDe(item), dif = real - est;
-              return (
-                <p className="text-[11px] mt-1 text-left flex items-center gap-x-3 gap-y-0.5 flex-wrap" style={cSlate}>
-                  <span>⏱ Estimado: <b style={cChar}>{est > 0 ? fmtMin(est) : "—"}</b></span>
-                  <span>Real: <b style={{ color: real > 0 && est > 0 ? (dif > 0 ? COLORS.rojo : COLORS.verde) : COLORS.charcoal }}>{real > 0 ? fmtMin(real) : "—"}</b></span>
-                  {est > 0 && real > 0 && (
-                    <span style={{ color: dif > 0 ? COLORS.rojo : COLORS.verde }}>
-                      {dif === 0 ? "Sin desviación" : `Desviación ${dif > 0 ? "+" : "−"}${fmtMin(Math.abs(dif))}`}
-                    </span>
-                  )}
-                </p>
-              );
-            })()}
           </Field>
           <RegistrarAvance item={item} data={data} acciones={acciones} stock={stockSede} supervisor={esSupervisor}
             onFinalizada={() => { if (onCompletada) onCompletada(); else setOpen(false); }} />
