@@ -655,7 +655,7 @@ function indicadoresMes(data, sedeIds, mes) {
   });
   const porCriticidadMtta = CRITICIDAD_IDS.map((id) => {
     const delNivel = atendidas.filter(({ s }) => (s.criticidad || "media") === id);
-    return { id, label: CRITICIDAD[id].label, meta: META_MTTR[id], cerrados: delNivel.length, fallas: delNivel.length, mttr: horasMtta(delNivel) };
+    return { id, label: CRITICIDAD[id].label, meta: META_MTTR[id], cerrados: delNivel.length, cerradosLista: delNivel.map((x) => x.s), fallas: delNivel.length, mttr: horasMtta(delNivel) };
   });
   // El MTTA por criticidad también viaja en el desglose general (tabla de confiabilidad del reporte)
   porCriticidad.forEach((c) => { const m = porCriticidadMtta.find((x) => x.id === c.id); c.mtta = m?.mttr ?? null; c.atendidos = m?.cerrados || 0; });
@@ -2132,7 +2132,7 @@ function SparklineKPI({ serie, campo, meta, invertido, corta = "d" }) {
   );
 }
 
-function TarjetaConfiabilidad({ titulo, valor, unidad = "días", corta = "d", meta, invertido, detalle, serie, campo, desglose, notaDesglose, data, mostrarCosto }) {
+function TarjetaConfiabilidad({ titulo, modo, valor, unidad = "días", corta = "d", meta, invertido, detalle, serie, campo, desglose, notaDesglose, data, mostrarCosto }) {
   /* Con data (solo en MTTR) cada criticidad abre la lista de las órdenes
      cerradas en el mes con su tiempo de respuesta; la orden se abre en el
      mismo popup. */
@@ -2214,14 +2214,14 @@ function TarjetaConfiabilidad({ titulo, valor, unidad = "días", corta = "d", me
           </div>
           {verOrdenes && totalCierres > 0 && (
             <button type="button" onClick={() => setLista("")} className="w-full text-[11px] font-semibold pt-1.5" style={cOrange}>
-              Ver órdenes cerradas
+              {modo === "atencion" ? "Ver órdenes iniciadas" : "Ver órdenes cerradas"}
             </button>
           )}
         </div>
       )}
 
       {verOrdenes && lista !== null && (
-        <Modal title={abierta ? `Orden ${abierta.codigo}` : "Tiempo de respuesta por orden"} onClose={cerrar} wide>
+        <Modal title={abierta ? `Orden ${abierta.codigo}` : modo === "atencion" ? "Tiempo de atención por orden" : "Tiempo de respuesta por orden"} onClose={cerrar} wide>
           <div className="text-left">
             {abierta ? (
               <>
@@ -2232,7 +2232,7 @@ function TarjetaConfiabilidad({ titulo, valor, unidad = "días", corta = "d", me
                   item={{ ...abierta, tipo: "correctivo", tarea: abierta.descripcion, ocultarCosto: !mostrarCosto }} />
               </>
             ) : (
-              <ListaTiempoRespuesta desglose={desglose} data={data} filtro={lista} onFiltro={setLista} onAbrir={setAbierta} />
+              <ListaTiempoRespuesta desglose={desglose} data={data} filtro={lista} onFiltro={setLista} onAbrir={setAbierta} modo={modo} />
             )}
           </div>
         </Modal>
@@ -2243,9 +2243,13 @@ function TarjetaConfiabilidad({ titulo, valor, unidad = "días", corta = "d", me
 
 /* Órdenes cerradas en el mes con su tiempo de respuesta (del reporte al
    cierre) contra la meta de su criticidad; primero las más pasadas de meta. */
-function ListaTiempoRespuesta({ desglose, data, filtro, onFiltro, onAbrir }) {
+function ListaTiempoRespuesta({ desglose, data, filtro, onFiltro, onAbrir, modo }) {
+  const atencion = modo === "atencion";
   const corta = (t, n) => { const x = String(t || "").trim(); return x.length > n ? `${x.slice(0, n).trim()}…` : x; };
-  const dias = (s) => Math.max(0, horasEntre(s.fecha, s.hora, s.fechaCompletada, s.horaCompletada) / 24);
+  const dias = (s) => (atencion
+    ? Math.max(0, (tiemposOrden(s, "correctivo").mtta || 0) / 86400000)
+    : Math.max(0, horasEntre(s.fecha, s.hora, s.fechaCompletada, s.horaCompletada) / 24));
+  const iniciada = (s) => { const ms = tiemposOrden(s, "correctivo").atendidaEn; const d = ms ? new Date(ms) : null; return d ? `${fmtDMY(fmtDate(d))} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "—"; };
   const fmtT = (d) => (d < 1 ? `${Math.round(d * 24)} h` : `${d.toFixed(1)} d`);
   const filas = desglose
     .filter((d) => !filtro || d.id === filtro)
@@ -2285,14 +2289,14 @@ function ListaTiempoRespuesta({ desglose, data, filtro, onFiltro, onAbrir }) {
               </div>
               <p className="text-xs mt-1" style={cChar}>{corta(s.descripcion, 110) || "Sin descripción"}</p>
               <p className="text-[10px] mt-1" style={cSlate}>
-                Reportada {fecha(s.fecha, s.hora)} → cerrada {fecha(s.fechaCompletada, s.horaCompletada)}
+                Reportada {fecha(s.fecha, s.hora)} → {atencion ? `iniciada ${iniciada(s)}` : `cerrada ${fecha(s.fechaCompletada, s.horaCompletada)}`}
                 {enMeta ? "" : " · fuera de meta"}
               </p>
               <p className="text-[10px] font-semibold mt-1.5" style={cOrange}>Abrir orden ›</p>
             </button>
           );
         })}
-        {!filas.length && <Empty>No hay órdenes cerradas con esa criticidad en el mes.</Empty>}
+        {!filas.length && <Empty>{atencion ? "No hay órdenes iniciadas con esa criticidad en el mes." : "No hay órdenes cerradas con esa criticidad en el mes."}</Empty>}
       </div>
     </div>
   );
@@ -4430,7 +4434,7 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
           desglose={kpi.porCriticidad} notaDesglose="Barra llena = meta alcanzada · nº de cierres"
           data={data} mostrarCosto={mostrarCosto} />
         <TarjetaConfiabilidad
-          titulo="MTTA · tiempo de atención" valor={kpi.mtta} meta={META_MTTR_GLOBAL} invertido campo="mtta" serie={serieKPI}
+          titulo="MTTA · tiempo de atención" modo="atencion" data={data} mostrarCosto={mostrarCosto} valor={kpi.mtta} meta={META_MTTR_GLOBAL} invertido campo="mtta" serie={serieKPI}
           detalle={kpi.atendidas > 0 ? `${kpi.atendidas} inicio(s)` : "Sin inicios"}
           desglose={kpi.porCriticidadMtta} notaDesglose="De la solicitud a iniciar la orden · barra llena = meta alcanzada · nº de inicios" />
         {mostrarSatisfaccion && <TarjetaSatisfaccion sat={sat} data={data} mostrarCosto={mostrarCosto} />}
