@@ -546,12 +546,20 @@ const mesServicio = (s) => mesKey(s.fecha || s.createdAt || "");
 const serviciosDeSedeMes = (data, sedeId, mes) =>
   (data.servicios || []).filter((s) => s.sedeId === sedeId && s.estado !== "rechazada" && mesServicio(s) === mes);
 
+/* Servicios externos que van como líneas dentro de la orden: cuentan en el mes
+   de la orden (cuando se completó o está programada) por su valor desde que se
+   valoran; lo rechazado no suma. */
+const costoLineasSedeMes = (data, sedeId, mes) =>
+  [...(data.ordenes || []), ...(data.solicitudes || [])]
+    .filter((o) => o.sedeId === sedeId && mesContable(o) === mes)
+    .reduce((a, o) => a + valorLineas(o), 0);
+
 function presupuestoSedeMes(data, sedeId, mes) {
   const acts = actividadesDeSedeMes(data, sedeId, mes);
   const gastado = acts.reduce((s, a) => s + costoConsumos(a), 0);
 
   const servicios = serviciosDeSedeMes(data, sedeId, mes);
-  const costoServicios = servicios.reduce((s, x) => s + costoServicio(x), 0);
+  const costoServicios = servicios.reduce((s, x) => s + costoServicio(x), 0) + costoLineasSedeMes(data, sedeId, mes);
 
   const presupuesto = presupuestoDeSede(data, sedeId);
   const disponible = presupuesto - gastado;
@@ -673,7 +681,7 @@ function indicadoresMes(data, sedeIds, mes) {
     (data.solicitudes || []).forEach((x) => {
       if (x.sedeId === id && mesContable(x) === mes) costoCorrectivo += costoConsumos(x);
     });
-    costoServicios += serviciosDeSedeMes(data, id, mes).reduce((a, x) => a + costoServicio(x), 0);
+    costoServicios += serviciosDeSedeMes(data, id, mes).reduce((a, x) => a + costoServicio(x), 0) + costoLineasSedeMes(data, id, mes);
     costoFee += Number(sede?.feeServicio) || 0;
     estudiantes += Number(sede?.estudiantes) || 0;
   });
