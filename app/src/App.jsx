@@ -38,9 +38,7 @@ const colorCumpl = (p) => (p === null ? COLORS.slate : p >= 80 ? COLORS.verde : 
    materiales o planificación. */
 const META_MTTR = { critico: 1, alta: 2, media: 5, baja: 10 };
 const META_MTTR_GLOBAL = 3;
-// MTTA (horas hasta iniciar la orden), por criticidad. Metas propuestas: ajustables aquí
-const META_MTTA = { critico: 2, alta: 8, media: 24, baja: 48 };
-const META_MTTA_GLOBAL = 24;
+// El MTTA usa las mismas metas que el MTTR (días)
 // Verde dentro de meta · ámbar hasta 1.5x · rojo por encima
 const colorVsMeta = (v, meta) =>
   v === null || v === undefined ? COLORS.slate : v <= meta ? COLORS.verde : v <= meta * 1.5 ? COLORS.ambar : COLORS.rojo;
@@ -628,11 +626,11 @@ function indicadoresMes(data, sedeIds, mes) {
     ? cerrados.reduce((acc, s) => acc + diasDe(s), 0) / cerrados.length
     : null;
 
-  /* MTTA en horas: de la solicitud a que se inicia la orden. Cuenta en el mes en
+  /* MTTA en días: de la solicitud a que se inicia la orden. Cuenta en el mes en
      que se inició (como el MTTR, el trabajo se refleja cuando se hizo). */
   const atendidas = (data.solicitudes || []).filter((s) => sedeIds.includes(s.sedeId)).map((s) => ({ s, t: tiemposOrden(s, "correctivo") }))
     .filter(({ t }) => t.mtta != null && t.atendidaEn != null && mesKey(fmtDate(new Date(t.atendidaEn))) === mes);
-  const horasMtta = (xs) => (xs.length ? xs.reduce((a, x) => a + x.t.mtta, 0) / xs.length / 3600000 : null);
+  const horasMtta = (xs) => (xs.length ? xs.reduce((a, x) => a + x.t.mtta, 0) / xs.length / 86400000 : null);
   const mtta = horasMtta(atendidas);
 
   /* Desglose por criticidad: cada nivel se compara contra su propia meta.
@@ -657,8 +655,10 @@ function indicadoresMes(data, sedeIds, mes) {
   });
   const porCriticidadMtta = CRITICIDAD_IDS.map((id) => {
     const delNivel = atendidas.filter(({ s }) => (s.criticidad || "media") === id);
-    return { id, label: CRITICIDAD[id].label, meta: META_MTTA[id], cerrados: delNivel.length, fallas: delNivel.length, mttr: horasMtta(delNivel) };
+    return { id, label: CRITICIDAD[id].label, meta: META_MTTR[id], cerrados: delNivel.length, fallas: delNivel.length, mttr: horasMtta(delNivel) };
   });
+  // El MTTA por criticidad también viaja en el desglose general (tabla de confiabilidad del reporte)
+  porCriticidad.forEach((c) => { const m = porCriticidadMtta.find((x) => x.id === c.id); c.mtta = m?.mttr ?? null; c.atendidos = m?.cerrados || 0; });
 
   /* Costos del mes.
      Costo por estudiante = fee de servicio + materiales + servicios externos.
@@ -4430,7 +4430,7 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
           desglose={kpi.porCriticidad} notaDesglose="Barra llena = meta alcanzada · nº de cierres"
           data={data} mostrarCosto={mostrarCosto} />
         <TarjetaConfiabilidad
-          titulo="MTTA · tiempo de atención" valor={kpi.mtta} unidad="horas" corta="h" meta={META_MTTA_GLOBAL} invertido campo="mtta" serie={serieKPI}
+          titulo="MTTA · tiempo de atención" valor={kpi.mtta} meta={META_MTTR_GLOBAL} invertido campo="mtta" serie={serieKPI}
           detalle={kpi.atendidas > 0 ? `${kpi.atendidas} inicio(s)` : "Sin inicios"}
           desglose={kpi.porCriticidadMtta} notaDesglose="De la solicitud a iniciar la orden · barra llena = meta alcanzada · nº de inicios" />
         {mostrarSatisfaccion && <TarjetaSatisfaccion sat={sat} data={data} mostrarCosto={mostrarCosto} />}
@@ -11733,6 +11733,17 @@ function generarResumenUnificado(data, sedes, mes) {
     });
     txt(". ");
   }
+  // MTTA: cuánto tardó en iniciarse cada orden
+  const inicios = kpi.porCriticidad.filter((c) => c.mtta !== null && c.mtta !== undefined);
+  if (inicios.length > 0) {
+    txt("Las órdenes se iniciaron en ");
+    inicios.forEach((c, i) => {
+      if (i > 0) txt(i === inicios.length - 1 ? " y en " : ", en ");
+      neg(tiempo(c.mtta));
+      txt(`${i === 0 ? " en promedio" : ""} ${NOMBRE_CRIT[c.id]}`);
+    });
+    txt(". ");
+  }
 
   // 3. Presupuesto de materiales (se muestra el exceso, no se recorta a cero)
   txt("Se usó ");
@@ -11918,17 +11929,18 @@ function bloqueResumenUnificado(data, sedes, mes) {
 function tablaIndicadoresCriticidad(kpi) {
   const num = (v, suf = " d") => (v === null || v === undefined ? "—" : v.toFixed(1) + suf);
   const filas = (kpi.porCriticidad || [])
-    .filter((d) => d.fallas > 0 || d.cerrados > 0)
+    .filter((d) => d.fallas > 0 || d.cerrados > 0 || d.atendidos > 0)
     .map((d) => `<tr>
       <td>${_esc(d.label)}</td>
       <td class="c">${num(d.mtbf)}</td>
+      <td class="c">${num(d.mtta)}</td>
       <td class="c">${num(d.mttr)}</td>
     </tr>`).join("");
   return `<table class="mini">
-    <thead><tr><th>Criticidad</th><th class="c">MTBF</th><th class="c">MTTR</th></tr></thead>
+    <thead><tr><th>Criticidad</th><th class="c">MTBF</th><th class="c">MTTA</th><th class="c">MTTR</th></tr></thead>
     <tbody>
-      ${filas || '<tr><td colspan="3" class="c mut">Sin correctivos este mes.</td></tr>'}
-      <tr class="tot-r"><td>Global</td><td class="c">${num(kpi.mtbf)}</td><td class="c">${num(kpi.mttr)}</td></tr>
+      ${filas || '<tr><td colspan="4" class="c mut">Sin correctivos este mes.</td></tr>'}
+      <tr class="tot-r"><td>Global</td><td class="c">${num(kpi.mtbf)}</td><td class="c">${num(kpi.mtta)}</td><td class="c">${num(kpi.mttr)}</td></tr>
     </tbody>
   </table>`;
 }
