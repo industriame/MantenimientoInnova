@@ -38,6 +38,9 @@ const colorCumpl = (p) => (p === null ? COLORS.slate : p >= 80 ? COLORS.verde : 
    materiales o planificación. */
 const META_MTTR = { critico: 1, alta: 2, media: 5, baja: 10 };
 const META_MTTR_GLOBAL = 3;
+// MTTA (horas hasta iniciar la orden), por criticidad. Metas propuestas: ajustables aquí
+const META_MTTA = { critico: 2, alta: 8, media: 24, baja: 48 };
+const META_MTTA_GLOBAL = 24;
 // Verde dentro de meta · ámbar hasta 1.5x · rojo por encima
 const colorVsMeta = (v, meta) =>
   v === null || v === undefined ? COLORS.slate : v <= meta ? COLORS.verde : v <= meta * 1.5 ? COLORS.ambar : COLORS.rojo;
@@ -625,6 +628,13 @@ function indicadoresMes(data, sedeIds, mes) {
     ? cerrados.reduce((acc, s) => acc + diasDe(s), 0) / cerrados.length
     : null;
 
+  /* MTTA en horas: de la solicitud a que se inicia la orden. Cuenta en el mes en
+     que se inició (como el MTTR, el trabajo se refleja cuando se hizo). */
+  const atendidas = (data.solicitudes || []).filter((s) => sedeIds.includes(s.sedeId)).map((s) => ({ s, t: tiemposOrden(s, "correctivo") }))
+    .filter(({ t }) => t.mtta != null && t.atendidaEn != null && mesKey(fmtDate(new Date(t.atendidaEn))) === mes);
+  const horasMtta = (xs) => (xs.length ? xs.reduce((a, x) => a + x.t.mtta, 0) / xs.length / 3600000 : null);
+  const mtta = horasMtta(atendidas);
+
   /* Desglose por criticidad: cada nivel se compara contra su propia meta.
      Sin esto, las novedades de baja criticidad (que esperan materiales o
      planificación) arrastran el promedio y el servicio se ve peor de lo
@@ -644,6 +654,10 @@ function indicadoresMes(data, sedeIds, mes) {
         : null,
       mtbf: delNivel.length > 0 ? diasTranscurridos / delNivel.length : null,
     };
+  });
+  const porCriticidadMtta = CRITICIDAD_IDS.map((id) => {
+    const delNivel = atendidas.filter(({ s }) => (s.criticidad || "media") === id);
+    return { id, label: CRITICIDAD[id].label, meta: META_MTTA[id], cerrados: delNivel.length, fallas: delNivel.length, mttr: horasMtta(delNivel) };
   });
 
   /* Costos del mes.
@@ -670,7 +684,7 @@ function indicadoresMes(data, sedeIds, mes) {
 
   return {
     mes, nFallas, diasTranscurridos, diasDelMes, mtbf, mttr, cerrados: cerrados.length,
-    porCriticidad,
+    mtta, atendidas: atendidas.length, porCriticidad, porCriticidadMtta,
     costoFee, costoPreventivo, costoCorrectivo, costoMateriales, costoServicios,
     costoTotal, estudiantes, costoPorEstudiante,
   };
@@ -845,7 +859,7 @@ function serieConfiabilidad(data, sedeIds, mesFinal, meses = 6) {
     const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     if (inicio && k < inicio) continue;
     const kpi = indicadoresMes(data, sedeIds, k);
-    out.push({ mes: MESES[d.getMonth()].slice(0, 3), mesKey: k, mtbf: kpi.mtbf, mttr: kpi.mttr });
+    out.push({ mes: MESES[d.getMonth()].slice(0, 3), mesKey: k, mtbf: kpi.mtbf, mttr: kpi.mttr, mtta: kpi.mtta });
   }
   return out;
 }
@@ -2085,7 +2099,7 @@ function Stat({ label, value, icon, color, sub }) {
 /* Tarjeta de confiabilidad: número global + evolución mensual + desglose por
    criticidad. Sustituye al medidor semicircular, que usaba una escala fija de
    0-15 días sin relación con ninguna meta y no permitía ver tendencia. */
-function SparklineKPI({ serie, campo, meta, invertido }) {
+function SparklineKPI({ serie, campo, meta, invertido, corta = "d" }) {
   const puntos = serie.filter((p) => p[campo] !== null && p[campo] !== undefined);
   if (puntos.length < 2) {
     return (
@@ -2108,7 +2122,7 @@ function SparklineKPI({ serie, campo, meta, invertido }) {
     <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: 62 }} role="img"
       aria-label="Evolución mensual del indicador">
       <line x1="0" y1={y(meta)} x2={W} y2={y(meta)} stroke={COLORS.verde} strokeWidth="1" strokeDasharray="3 3" opacity="0.6" />
-      <text x={W - 2} y={y(meta) - 3} textAnchor="end" style={{ fontSize: 9, fill: COLORS.slate }}>meta {meta} d</text>
+      <text x={W - 2} y={y(meta) - 3} textAnchor="end" style={{ fontSize: 9, fill: COLORS.slate }}>meta {meta} {corta}</text>
       <polyline points={linea} fill="none" stroke={COLORS.orange} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       <circle cx={x(puntos.length - 1)} cy={y(ultimo[campo])} r="3.5" fill={colorUlt} />
       {puntos.map((p, i) => (
@@ -2118,7 +2132,7 @@ function SparklineKPI({ serie, campo, meta, invertido }) {
   );
 }
 
-function TarjetaConfiabilidad({ titulo, valor, unidad = "días", meta, invertido, detalle, serie, campo, desglose, notaDesglose, data, mostrarCosto }) {
+function TarjetaConfiabilidad({ titulo, valor, unidad = "días", corta = "d", meta, invertido, detalle, serie, campo, desglose, notaDesglose, data, mostrarCosto }) {
   /* Con data (solo en MTTR) cada criticidad abre la lista de las órdenes
      cerradas en el mes con su tiempo de respuesta; la orden se abre en el
      mismo popup. */
@@ -2160,12 +2174,12 @@ function TarjetaConfiabilidad({ titulo, valor, unidad = "días", meta, invertido
           ) : hayDato && (
             <span className="inline-block text-[10px] px-2 py-0.5 rounded mt-1.5"
               style={{ background: `${color}15`, color }}>
-              {invertido ? (valor <= meta ? "dentro de meta" : "sobre la meta") : `meta ${meta} d`}
+              {invertido ? (valor <= meta ? "dentro de meta" : "sobre la meta") : `meta ${meta} ${corta}`}
             </span>
           )}
         </div>
         <div className="flex-1 min-w-0">
-          <SparklineKPI serie={serie || []} campo={campo} meta={meta} invertido={invertido} />
+          <SparklineKPI serie={serie || []} campo={campo} meta={meta} invertido={invertido} corta={corta} />
         </div>
       </div>
 
@@ -2190,9 +2204,9 @@ function TarjetaConfiabilidad({ titulo, valor, unidad = "días", meta, invertido
                     <div style={{ width: `${pct}%`, height: "100%", background: v === null ? COLORS.line : c }} />
                   </div>
                   <span className="text-[11px] font-semibold w-11 text-right shrink-0" style={{ color: v === null ? COLORS.slate : c }}>
-                    {v === null ? "—" : `${v.toFixed(1)} d`}
+                    {v === null ? "—" : `${v.toFixed(1)} ${corta}`}
                   </span>
-                  {invertido && <span className="text-[9px] w-12 shrink-0" style={cSlate}>meta {d.meta} d</span>}
+                  {invertido && <span className="text-[9px] w-12 shrink-0" style={cSlate}>meta {d.meta} {corta}</span>}
                   <span className="text-[9px] w-5 text-right shrink-0" style={cSlate}>{invertido ? d.cerrados : d.fallas}</span>
                 </Fila>
               );
@@ -4405,7 +4419,7 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
       </div>
 
       {/* Indicadores de confiabilidad */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 ${mostrarSatisfaccion ? "lg:grid-cols-3" : ""} gap-3`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 ${mostrarSatisfaccion ? "xl:grid-cols-4" : ""} gap-3`}>
         <TarjetaConfiabilidad
           titulo="MTBF · entre fallas" valor={kpi.mtbf} meta={7} campo="mtbf" serie={serieKPI}
           detalle={kpi.nFallas > 0 ? `${kpi.diasTranscurridos} d ÷ ${kpi.nFallas} correctivos` : "Sin correctivos"}
@@ -4415,6 +4429,10 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
           detalle={kpi.cerrados > 0 ? `${kpi.cerrados} cierre(s)` : "Sin cierres"}
           desglose={kpi.porCriticidad} notaDesglose="Barra llena = meta alcanzada · nº de cierres"
           data={data} mostrarCosto={mostrarCosto} />
+        <TarjetaConfiabilidad
+          titulo="MTTA · tiempo de atención" valor={kpi.mtta} unidad="horas" corta="h" meta={META_MTTA_GLOBAL} invertido campo="mtta" serie={serieKPI}
+          detalle={kpi.atendidas > 0 ? `${kpi.atendidas} inicio(s)` : "Sin inicios"}
+          desglose={kpi.porCriticidadMtta} notaDesglose="De la solicitud a iniciar la orden · barra llena = meta alcanzada · nº de inicios" />
         {mostrarSatisfaccion && <TarjetaSatisfaccion sat={sat} data={data} mostrarCosto={mostrarCosto} />}
       </div>
 
@@ -8896,6 +8914,7 @@ function tiemposOrden(o, tipo) {
   const primera = acciones.length ? Math.min(...acciones) : null;
   return {
     mtta: creacion != null && primera != null ? primera - creacion : null,
+    atendidaEn: primera,
     mttr: creacion != null && cierre != null && cierre >= creacion ? cierre - creacion : null,
   };
 }
