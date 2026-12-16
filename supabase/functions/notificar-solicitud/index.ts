@@ -25,11 +25,16 @@ const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPAB
   auth: { persistSession: false },
 });
 
-webpush.setVapidDetails(
-  Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
-  Deno.env.get("VAPID_PUBLIC_KEY") ?? "",
-  Deno.env.get("VAPID_PRIVATE_KEY") ?? "",
-);
+// Las llaves VAPID se cargan al primer envío: si faltan, la función arranca igual y responde un error claro
+let vapidListo = false;
+function prepararVapid(): boolean {
+  if (vapidListo) return true;
+  const pub = Deno.env.get("VAPID_PUBLIC_KEY"), priv = Deno.env.get("VAPID_PRIVATE_KEY");
+  if (!pub || !priv) return false;
+  webpush.setVapidDetails(Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com", pub, priv);
+  vapidListo = true;
+  return true;
+}
 
 type Suscripcion = { user_id: string; endpoint: string; p256dh: string; auth: string };
 
@@ -38,6 +43,7 @@ const corto = (t: string, n: number) => (t.length > n ? `${t.slice(0, n).trim()}
 
 // Envía a cada suscripción por separado: una falla no frena a las demás. 404/410 = suscripción muerta, se borra.
 async function enviar(suscripciones: Suscripcion[], payload: Record<string, unknown>) {
+  if (!prepararVapid()) throw new Error("faltan los secretos VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY");
   const texto = JSON.stringify(payload);
   const resultados = await Promise.allSettled(suscripciones.map(async (s) => {
     try {
@@ -61,6 +67,15 @@ async function enviar(suscripciones: Suscripcion[], payload: Record<string, unkn
 }
 
 Deno.serve(async (req) => {
+  try {
+    return await atender(req);
+  } catch (e) {
+    console.error("notificar-solicitud", (e as Error).message);
+    return json({ error: (e as Error).message }, 503);
+  }
+});
+
+async function atender(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method !== "POST") return json({ error: "método no permitido" }, 405);
   let body: Record<string, unknown>;
@@ -102,4 +117,4 @@ Deno.serve(async (req) => {
     tag: `sol-${solicitudId}`, solicitudId, url: `/?sol=${encodeURIComponent(solicitudId)}`,
   });
   return json({ ok: true, destinatarios: subs.length, ...r });
-});
+}
