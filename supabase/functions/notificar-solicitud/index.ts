@@ -29,9 +29,11 @@ const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPAB
 let vapidListo = false;
 function prepararVapid(): boolean {
   if (vapidListo) return true;
-  const pub = Deno.env.get("VAPID_PUBLIC_KEY"), priv = Deno.env.get("VAPID_PRIVATE_KEY");
+  // Se limpian espacios, saltos de línea y comillas que se cuelan al pegar el valor en el panel
+  const limpiar = (v: string | undefined) => (v ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
+  const pub = limpiar(Deno.env.get("VAPID_PUBLIC_KEY")), priv = limpiar(Deno.env.get("VAPID_PRIVATE_KEY"));
   if (!pub || !priv) return false;
-  webpush.setVapidDetails(Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com", pub, priv);
+  webpush.setVapidDetails(limpiar(Deno.env.get("VAPID_SUBJECT")) || "mailto:admin@example.com", pub, priv);
   vapidListo = true;
   return true;
 }
