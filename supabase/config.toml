@@ -1,0 +1,7 @@
+# Solo lo necesario para desplegar la Edge Function con la CLI: supabase functions deploy notificar-solicitud
+project_id = "odpgmxxtwvioyhgvecjz"
+
+[functions.notificar-solicitud]
+# La función se autentica sola: el trigger manda un secreto compartido (x-push-secret) y la prueba manual
+# manda usuario + clave. No usa el JWT de Supabase, así que la verificación de JWT va desactivada.
+verify_jwt = false
