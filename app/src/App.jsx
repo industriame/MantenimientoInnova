@@ -1643,6 +1643,23 @@ function useAcciones(data, persist, usuario) {
       }
       return persist({ ...data, stock, solicitudes: data.solicitudes.map((x) => (x.id === item.id ? conConsumo(x) : x)) });
     },
+    /* Cambia la cantidad de un material que ya se descontó de bodega (avance o espera): se ajustan la existencia,
+       el consumo de la orden y el pedido. No se hace en una orden finalizada. */
+    cambiarCantidadUsada: (item, nec, nueva) => {
+      const dif = nueva - (Number(nec.cantidad) || 0);
+      if (!dif || nueva <= 0) return;
+      const col = item.tipo === "preventivo" ? "ordenes" : item.tipo === "servicio" ? "servicios" : "solicitudes";
+      return persist((d) => ({
+        ...d,
+        stock: (d.stock || []).map((x) => (x.id === nec.stockId ? { ...x, cantidad: Math.max(0, Number(x.cantidad) - dif) } : x)),
+        [col]: (d[col] || []).map((o) => (o.id !== item.id ? o : {
+          ...o,
+          necesidades: (o.necesidades || []).map((n) => (n.id === nec.id ? { ...n, cantidad: nueva } : n)),
+          consumos: (o.consumos || []).map((c) => (c.necId === nec.id ? { ...c, cantidad: nueva } : c)),
+          observaciones: conRegistro(o.observaciones, [lineaRegistro(usuario?.nombre, `Material usado ajustado: ${nec.nombre} ${nec.cantidad} → ${nueva} ${nec.unidad || "u"}`, "correccion")]),
+        })),
+      }));
+    },
     // Devolver a bodega lo cargado por error
     devolverStock: (item, consumo) => {
       const stock = data.stock.map((x) => (x.id === consumo.stockId
@@ -1767,7 +1784,7 @@ function useAcciones(data, persist, usuario) {
          existencias y anota el consumo en la orden de una sola vez. */
       const consumos = (opciones.consumos || []).map((c) => ({
         id: uid("con"), stockId: c.art.id, nombre: c.art.nombre, unidad: c.art.unidad,
-        cantidad: c.cantidad, costoUnitario: c.art.costoUnitario, fecha: fmtDate(new Date()),
+        cantidad: c.cantidad, costoUnitario: c.art.costoUnitario, fecha: fmtDate(new Date()), ...(c.necId ? { necId: c.necId } : {}),
       }));
       const aplicar = (x, p) => ({
         ...x, ...p, ...conNecesidades(x),
@@ -3479,6 +3496,20 @@ function PedidosOrden({ item, acciones, supervisor }) {
   /* El técnico corrige su planificación: quita lo que aún no se compró
      (pendiente) o no se usó de bodega (por usar). Lo comprado, solo el supervisor. */
   const puedeAnular = (n) => abierto(n) && (supervisor || ["pendiente", "por_usar"].includes(n.estado));
+  /* La cantidad se cambia en cualquier momento mientras la orden no esté finalizada: lo planificado o por comprar
+     se corrige directo; lo que ya se descontó de bodega ajusta también la existencia. Lo comprado no se toca aquí. */
+  const consumoDe = (n) => (item.consumos || []).find((c) => c.necId === n.id);
+  const editable = (n) => item.estado !== "completada" && !n.noRequerido && n.estado !== "cancelado"
+    && (n.consumido ? !!consumoDe(n) : ["por_usar", "pendiente"].includes(n.estado));
+  const cambiarCantidad = async (n, v) => {
+    const nueva = Number(String(v).replace(",", "."));
+    if (!(nueva > 0) || nueva === Number(n.cantidad)) return;
+    if (n.consumido) return acciones.cambiarCantidadUsada(item, n, nueva);
+    await acciones.updateActividad(item, {}, {
+      mapNecesidades: (x) => (x.id === n.id ? { ...x, cantidad: nueva } : x),
+      comentario: { texto: `Cantidad de ${n.nombre}: ${n.cantidad} → ${nueva} ${n.unidad || "u"}`, etiqueta: "correccion" },
+    });
+  };
   const consecuencia = (n) => (n.estado === "comprado" ? "Ya se compró: pasa a bodega."
     : n.estado === "por_usar" ? "Deja de estar reservado en la bodega de la sede." : "Sale de Pendientes de compra.");
   const anular = async (n) => {
@@ -3501,7 +3532,10 @@ function PedidosOrden({ item, acciones, supervisor }) {
           <div key={n.id} style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
             <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px]">
               <span className="flex-1 min-w-0 break-words" style={n.noRequerido || n.estado === "cancelado" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
-                <b>{n.nombre}</b> × {n.cantidad} {n.unidad || "u"}
+                <b>{n.nombre}</b> × {editable(n)
+                  ? <CampoVivo type="number" min="0" step="any" inputMode="decimal" value={n.cantidad} onCommit={(v) => cambiarCantidad(n, v)}
+                      className="w-14 border rounded px-1.5 py-0.5 text-[11px] bg-white mx-0.5" style={inputStyle} />
+                  : n.cantidad} {n.unidad || "u"}
                 <span className="text-[10px]" style={cSlate}> · {String(n.fecha || "").split("-").reverse().join("/")} {n.hora || ""}</span>
               </span>
               <Chip color={e.color}>{n.noRequerido && n.estado !== "cancelado" ? "Quitado · a bodega" : e.label}</Chip>
@@ -5544,6 +5578,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const [modoServ, setModoServ] = useState("espera");
   // Pedidos que el técnico marca "Ya no se necesita" para poder finalizar
   const [noReq, setNoReq] = useState([]);
+  const [sinUsar, setSinUsar] = useState([]);   // materiales de bodega que el técnico desmarca en el aviso (aún no los usó)
   const [falta, setFalta] = useState("");
   // Fecha y hora de cada actualización de estado (null = ahora): iniciar, y avance / reprogramar / en espera / finalizar
   const [momIni, setMomIni] = useState(null);
@@ -5667,12 +5702,15 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
   // Material usado de bodega: se puede cargar en cualquier registro de trabajo
   // Solo al finalizar: ahí se confirman los materiales y servicios de la lista de la orden
-  const conUsados = !soloPlanificar && tipo === "finalizada";
+  const conUsados = !soloPlanificar && ["avance", "continua", "espera", "finalizada"].includes(tipo);
   const serviciosFinal = lineasDe(item).filter((l) => !["rechazada", "ejecutado"].includes(l.estado));
   // Al finalizar se descuenta de bodega lo planificado de la orden que ya está en el kardex; se agrega o se quita desde "Materiales"
+  /* En un avance, espera o reprogramación solo se ofrece lo que ya está en la bodega (por usar o ya entregado);
+     al finalizar, además, lo planificado del kardex. Lo ya descontado no se vuelve a descontar. */
   const usados = conUsados ? (item.necesidades || [])
-    .filter((n) => n.stockId && n.estado !== "cancelado" && !n.noRequerido && !n.consumido && conStock.some((a) => a.id === n.stockId))
-    .map((n) => ({ necId: n.id, stockId: n.stockId, cantidad: String(n.cantidad || 1), usar: true })) : [];
+    .filter((n) => n.stockId && n.estado !== "cancelado" && !n.noRequerido && !n.consumido && conStock.some((a) => a.id === n.stockId)
+      && (tipo === "finalizada" || ["por_usar", "entregado"].includes(n.estado)))
+    .map((n) => ({ necId: n.id, stockId: n.stockId, cantidad: String(n.cantidad || 1), usar: !sinUsar.includes(n.id) })) : [];
   const consumosSel = conUsados ? usados
     .filter((u) => u.usar && cantNum(u.cantidad) > 0)
     .map((u) => ({ art: stock.find((a) => a.id === u.stockId), cantidad: cantNum(u.cantidad), necId: u.necId }))
@@ -5712,14 +5750,14 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
   const limpiar = (msg) => {
     setTipo(""); setTexto(""); setMateriales([]); setMotivo(MOTIVOS_ESPERA[0]);
-    setNuevaFecha(""); setConfirmar(false); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]);
+    setNuevaFecha(""); setConfirmar(false); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]); setSinUsar([]);
     setObsServ(""); setModoServ("espera"); setHecho(msg); setMom(null); setMinTrab("");
     setTimeout(() => setHecho(""), 2500);
   };
 
   const registrar = async () => {
     if (!valido) return;
-    if (tipo === "finalizada" && !confirmar) { setConfirmar(true); return; }
+    if ((tipo === "finalizada" || (conUsados && usados.length > 0)) && !confirmar) { setConfirmar(true); return; }
     setEnviando(true);
     const usuarioId = acciones.usuario?.id || "";
     const t = texto.trim();
@@ -6000,18 +6038,29 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       )}
       {confirmar && (() => {
         const hechos = (item.consumos || []).map((c) => `${c.nombre} × ${c.cantidad} ${c.unidad || "u"}`);
-        const porDescontar = consumosSel.map((c) => `${c.art.nombre} × ${c.cantidad} ${c.art.unidad || "u"}`);
-        const lista = [...hechos, ...porDescontar];
-        const excede = consumosSel.filter((c) => c.cantidad > c.art.cantidad);
+        const final = tipo === "finalizada";
+        const hayAlgo = hechos.length > 0 || usados.length > 0;
         return (
-          <div className="rounded-md p-2 text-[11px] text-left space-y-1" style={{ background: lista.length ? COLORS.cream : `${COLORS.ambar}1F`, color: COLORS.charcoal }}>
-            {lista.length ? (
-              <p>Se finalizará la orden con los materiales: <b>{lista.join("; ")}</b>.</p>
-            ) : (
-              <p><b>Esta orden no tiene materiales.</b> ¿Seguro que quieres finalizarla sin materiales?</p>
+          <div className="rounded-md p-2 text-[11px] text-left space-y-1.5" style={{ background: hayAlgo || !final ? COLORS.cream : `${COLORS.ambar}1F`, color: COLORS.charcoal }}>
+            {usados.length > 0 && (
+              <>
+                <p><b>{final ? "Se finalizará la orden y se descontarán de bodega:" : "¿Usaste estos materiales de bodega? Se descontarán ahora:"}</b></p>
+                {usados.map((u) => {
+                  const art = stock.find((a) => a.id === u.stockId);
+                  const n = (item.necesidades || []).find((x) => x.id === u.necId);
+                  return art && (
+                    <label key={u.necId} className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={u.usar} onChange={(e) => setSinUsar(e.target.checked ? sinUsar.filter((x) => x !== u.necId) : [...sinUsar, u.necId])} />
+                      <span style={{ opacity: u.usar ? 1 : 0.5 }}>{art.nombre} × {u.cantidad} {art.unidad}</span>
+                      {n && cantNum(u.cantidad) > art.cantidad && u.usar && <span style={{ color: COLORS.ambar }}>· en bodega solo hay {art.cantidad}</span>}
+                    </label>
+                  );
+                })}
+              </>
             )}
-            {excede.length > 0 && <p style={{ color: COLORS.ambar }}>En bodega no alcanza {excede.map((c) => c.art.nombre).join(", ")}: la existencia quedará en cero.</p>}
-            {paliativa && <p>Se creará una orden correctiva nueva para la solución definitiva.</p>}
+            {hechos.length > 0 && <p style={cSlate}>Ya descontados antes: {hechos.join("; ")}.</p>}
+            {final && !hayAlgo && <p><b>Esta orden no tiene materiales.</b> ¿Seguro que quieres finalizarla sin materiales?</p>}
+            {final && paliativa && <p>Se creará una orden correctiva nueva para la solución definitiva.</p>}
           </div>
         );
       })()}
@@ -6024,7 +6073,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
             </button>
             <button type="button" onClick={registrar} disabled={enviando}
               className="flex-1 py-2 rounded-md text-xs font-semibold text-white disabled:opacity-40" style={{ background: COLORS.verde }}>
-              {consumosSel.length || (item.consumos || []).length ? "Sí, finalizar" : "Sí, finalizar sin materiales"}
+              {tipo !== "finalizada" ? "Confirmar y registrar" : consumosSel.length || (item.consumos || []).length ? "Sí, finalizar" : "Sí, finalizar sin materiales"}
             </button>
           </div>
         ) : (
