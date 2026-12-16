@@ -11,7 +11,7 @@ import logoISE from "./assets/Logo_ISE.png";       // tu logo (IndustriaMe / ISE
 import logoCliente from "./assets/innova.png";     // logo del cliente (Innova Schools)
 import { jsPDF } from "jspdf";
 import html2canvas from "html2canvas";
-import { hasAppData, loadAppState, saveAppState, saveAppStateV2, uploadFile } from "./api/db.js";
+import { hasAppData, loadAppState, saveAppState, saveAppStateV2, uploadFile, getStockMovimientos } from "./api/db.js";
 import {
   QrCode, Wrench, ClipboardList, BarChart3, Plus, X, ChevronRight, ChevronDown,
   ChevronLeft, ChevronUp, AlertTriangle, CheckCircle2, Clock, DollarSign, Building2, Layers,
@@ -514,6 +514,16 @@ const sedesVisibles = (data, user) =>
 function costoConsumos(item) {
   return (item?.consumos || []).reduce((s, c) => s + (Number(c.cantidad) || 0) * (Number(c.costoUnitario) || 0), 0);
 }
+
+/* Movimiento de bodega (bitácora del material). Se agrega a data.stockMovPend en el mismo cambio que modifica la
+   existencia; al guardar viaja a la tabla stock_movimientos y deja de estar pendiente. El id lo pone quien lo crea
+   (determinístico cuando viene de un consumo o compra) para que repetir el guardado no lo duplique. */
+const nuevoMovStock = ({ id, reg, tipo, delta, antes, despues, orden, usuario, detalle }) => ({
+  id: id || uid("mov"), stockId: reg.id, sedeId: reg.sedeId || "", tipo, delta, antes, despues,
+  fecha: fmtDate(new Date()), hora: fmtHora(new Date()),
+  ordenId: orden?.id || "", ordenCodigo: orden?.codigo || "", detalle: detalle || "", usuarioId: usuario?.id || "",
+});
+const conMovStock = (d, movs) => (movs.length ? { ...d, stockMovPend: [...(d.stockMovPend || []), ...movs] } : d);
 
 // Mes contable de una actividad: cuando se completó, si no cuando está programada
 const mesContable = (item) => mesKey(item.fechaCompletada || item.fechaProgramada || item.fecha);
@@ -1219,6 +1229,8 @@ function normalizeData(raw) {
   if (!raw || typeof raw !== "object") return base;
   const d = { ...raw };
 
+  // Movimientos de bodega nuevos que aún no se confirman en la base (nunca vienen de ella)
+  d.stockMovPend = Array.isArray(d.stockMovPend) ? d.stockMovPend : [];
   d.sedes = Array.isArray(d.sedes) ? d.sedes : base.sedes;
   d.sedes = d.sedes.map((s) => ({
     ...s,
@@ -1384,6 +1396,9 @@ function useSystemData() {
     delete payload.ordenes;
     delete payload.solicitudes;
     delete payload.servicios;
+    // Bodega: los movimientos nuevos viajan aparte, solo agregados (la tabla de movimientos nunca se reescribe)
+    payload.stockMovUpsert = toSave.stockMovPend || [];
+    delete payload.stockMovPend;
     return { payload, enviados };
   };
 
@@ -1633,15 +1648,17 @@ function useAcciones(data, persist, usuario) {
         cantidad, costoUnitario: art.costoUnitario, fecha: fmtDate(new Date()),
       };
       const stock = data.stock.map((x) => (x.id === art.id ? { ...x, cantidad: Math.max(0, x.cantidad - cantidad) } : x));
+      const mov = nuevoMovStock({ id: `mov:con:${consumo.id}`, reg: art, tipo: "consumo", delta: -cantidad, antes: Number(art.cantidad) || 0, despues: Math.max(0, (Number(art.cantidad) || 0) - cantidad), orden: item, usuario, detalle: `Consumo · ${item.codigo || "orden"}` });
+      const stockMovPend = [...(data.stockMovPend || []), mov];
       const conConsumo = (a) => ({ ...a, consumos: [...(a.consumos || []), consumo] });
       // Los tres tipos pueden consumir bodega; cada uno vive en su colección
       if (item.tipo === "preventivo") {
-        return persist({ ...data, stock, ordenes: data.ordenes.map((o) => (o.id === item.id ? conConsumo(o) : o)) });
+        return persist({ ...data, stock, stockMovPend, ordenes: data.ordenes.map((o) => (o.id === item.id ? conConsumo(o) : o)) });
       }
       if (item.tipo === "servicio") {
-        return persist({ ...data, stock, servicios: data.servicios.map((x) => (x.id === item.id ? conConsumo(x) : x)) });
+        return persist({ ...data, stock, stockMovPend, servicios: data.servicios.map((x) => (x.id === item.id ? conConsumo(x) : x)) });
       }
-      return persist({ ...data, stock, solicitudes: data.solicitudes.map((x) => (x.id === item.id ? conConsumo(x) : x)) });
+      return persist({ ...data, stock, stockMovPend, solicitudes: data.solicitudes.map((x) => (x.id === item.id ? conConsumo(x) : x)) });
     },
     /* Cambia la cantidad de un material que ya se descontó de bodega (avance o espera): se ajustan la existencia,
        el consumo de la orden y el pedido. No se hace en una orden finalizada. */
@@ -1649,7 +1666,8 @@ function useAcciones(data, persist, usuario) {
       const dif = nueva - (Number(nec.cantidad) || 0);
       if (!dif || nueva <= 0) return;
       const col = item.tipo === "preventivo" ? "ordenes" : item.tipo === "servicio" ? "servicios" : "solicitudes";
-      return persist((d) => ({
+      const idMov = uid("mov");
+      return persist((d) => conMovStock({
         ...d,
         stock: (d.stock || []).map((x) => (x.id === nec.stockId ? { ...x, cantidad: Math.max(0, Number(x.cantidad) - dif) } : x)),
         [col]: (d[col] || []).map((o) => (o.id !== item.id ? o : {
@@ -1658,20 +1676,25 @@ function useAcciones(data, persist, usuario) {
           consumos: (o.consumos || []).map((c) => (c.necId === nec.id ? { ...c, cantidad: nueva } : c)),
           observaciones: conRegistro(o.observaciones, [lineaRegistro(usuario?.nombre, `Material usado ajustado: ${nec.nombre} ${nec.cantidad} → ${nueva} ${nec.unidad || "u"}`, "correccion")]),
         })),
-      }));
+      }, (() => {
+        const reg = (d.stock || []).find((x) => x.id === nec.stockId);
+        const antes = Number(reg?.cantidad) || 0;
+        return reg ? [nuevoMovStock({ id: idMov, reg, tipo: dif > 0 ? "consumo" : "devolucion", delta: -dif, antes, despues: Math.max(0, antes - dif), orden: item, usuario, detalle: `Ajuste de cantidad en ${item.codigo || "la orden"}` })] : [];
+      })()));
     },
     // Devolver a bodega lo cargado por error
     devolverStock: (item, consumo) => {
-      const stock = data.stock.map((x) => (x.id === consumo.stockId
-        ? { ...x, cantidad: x.cantidad + consumo.cantidad, movs: [...(x.movs || []), movimientoManual("devolucion", consumo.cantidad, x.cantidad, x.cantidad + consumo.cantidad, usuario, `Devuelto desde ${item.codigo || "una orden"}`)] } : x));
+      const reg = data.stock.find((x) => x.id === consumo.stockId);
+      const stock = data.stock.map((x) => (x.id === consumo.stockId ? { ...x, cantidad: x.cantidad + consumo.cantidad } : x));
+      const stockMovPend = reg ? [...(data.stockMovPend || []), nuevoMovStock({ id: `mov:dev:${consumo.id}`, reg, tipo: "devolucion", delta: consumo.cantidad, antes: Number(reg.cantidad) || 0, despues: (Number(reg.cantidad) || 0) + consumo.cantidad, orden: item, usuario, detalle: `Devuelto desde ${item.codigo || "una orden"}` })] : (data.stockMovPend || []);
       const sinConsumo = (a) => ({ ...a, consumos: (a.consumos || []).filter((c) => c.id !== consumo.id) });
       if (item.tipo === "preventivo") {
-        return persist({ ...data, stock, ordenes: data.ordenes.map((o) => (o.id === item.id ? sinConsumo(o) : o)) });
+        return persist({ ...data, stock, stockMovPend, ordenes: data.ordenes.map((o) => (o.id === item.id ? sinConsumo(o) : o)) });
       }
       if (item.tipo === "servicio") {
-        return persist({ ...data, stock, servicios: data.servicios.map((x) => (x.id === item.id ? sinConsumo(x) : x)) });
+        return persist({ ...data, stock, stockMovPend, servicios: data.servicios.map((x) => (x.id === item.id ? sinConsumo(x) : x)) });
       }
-      return persist({ ...data, stock, solicitudes: data.solicitudes.map((x) => (x.id === item.id ? sinConsumo(x) : x)) });
+      return persist({ ...data, stock, stockMovPend, solicitudes: data.solicitudes.map((x) => (x.id === item.id ? sinConsumo(x) : x)) });
     },
     /* Eliminar una actividad por completo. Pensado para depurar durante las
        pruebas: en operación normal las órdenes se cierran, no se borran. */
@@ -1874,8 +1897,17 @@ function useAcciones(data, persist, usuario) {
         const r = rechazaOrigen(cierraOrigen(conServicio(derivar(fn(d)))));
         if (!consumos.length) return r;
         const resta = {};
-        consumos.forEach((c) => { resta[c.stockId] = (resta[c.stockId] || 0) + c.cantidad; });
-        return { ...r, stock: (r.stock || []).map((a) => (resta[a.id] ? { ...a, cantidad: Math.max(0, a.cantidad - resta[a.id]) } : a)) };
+        const saldo = new Map((r.stock || []).map((a) => [a.id, Number(a.cantidad) || 0]));
+        const movs = [];
+        consumos.forEach((c) => {
+          resta[c.stockId] = (resta[c.stockId] || 0) + c.cantidad;
+          const reg = (r.stock || []).find((a) => a.id === c.stockId);
+          if (!reg) return;
+          const antes = saldo.get(c.stockId), despues = Math.max(0, antes - c.cantidad);
+          saldo.set(c.stockId, despues);
+          movs.push(nuevoMovStock({ id: `mov:con:${c.id}`, reg, tipo: "consumo", delta: -c.cantidad, antes, despues, orden: item, usuario, detalle: `Consumo · ${item.codigo || "orden"}` }));
+        });
+        return conMovStock({ ...r, stock: (r.stock || []).map((a) => (resta[a.id] ? { ...a, cantidad: Math.max(0, a.cantidad - resta[a.id]) } : a)) }, movs);
       });
 
       if (item.tipo === "preventivo") {
@@ -10997,6 +11029,14 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
         });
       });
       if (ingreso) {
+        const regIng = ingreso.stockId ? (d.stock || []).find((a) => a.id === stockId) : null;
+        const antesIng = Number(regIng?.cantidad) || 0;
+        out.stockMovPend = [...(d.stockMovPend || []), nuevoMovStock({
+          id: `mov:ing:${ingresoId}:${stockId}`, reg: { id: stockId, sedeId: g.sedeId }, tipo: ingreso.stockId ? "ingreso" : "creado",
+          delta: ingreso.cantidad, antes: antesIng, despues: antesIng + ingreso.cantidad,
+          orden: g.filas.length === 1 ? g.filas[0].orden : null, usuario: user,
+          detalle: `Compra · ${[...new Set(g.filas.map((r) => r.orden.codigo || ""))].filter(Boolean).join(", ")}`,
+        })];
         out.stock = ingreso.stockId
           ? (d.stock || []).map((a) => {
             if (a.id !== stockId) return a;
@@ -11392,9 +11432,8 @@ function VistaBodega({ data, persist, sedes, editable, user, foco }) {
   );
 }
 
-/* Bitácora de un material: todo lo que movió su existencia. Se arma con lo que ya está guardado
-   (compras entregadas y consumos de las órdenes) más los ajustes manuales que la bodega anota
-   en el propio registro (movs). Lo ocurrido antes de que existiera el registro de ajustes no se puede reconstruir. */
+/* Bitácora de un material (Bodega → Inventario): lee de la tabla stock_movimientos, de 10 en 10, y muestra de
+   inmediato lo que aún no se confirma en la base (data.stockMovPend). */
 const ETIQ_MOV = {
   creado: { label: "Creado", color: "#3B6EA5" },
   ingreso: { label: "Ingreso por compra", color: COLORS.verde },
@@ -11402,53 +11441,61 @@ const ETIQ_MOV = {
   devolucion: { label: "Devuelto a bodega", color: COLORS.ambar },
   ajuste: { label: "Ajuste", color: COLORS.slate },
 };
-function movimientosMaterial(data, registros) {
-  const ids = new Set(registros.map((r) => r.id));
-  const movs = [];
-  registros.forEach((r) => (r.movs || []).forEach((m) => movs.push({ ...m, sedeId: r.sedeId })));
-  const compras = new Map();
-  necesidadesDe(data, null)
-    .filter((r) => r.n.estado === "entregado" && ids.has(r.n.stockId) && r.n.nombreBodega)
-    .forEach((r) => {
-      const k = r.n.ingresoId || r.n.id;
-      const g = compras.get(k) || { id: `ing:${k}`, tipo: r.n.ingresoNuevo ? "creado" : "ingreso", fecha: r.n.fechaEstado || "", hora: r.n.horaEstado || "", delta: 0, sedeId: r.orden.sedeId, usuarioId: r.n.actualizadoPor, ordenes: [] };
-      g.delta += Number(r.n.cantidadComprada ?? r.n.cantidad) || 0;
-      if (r.orden.codigo) g.ordenes.push(r.orden.codigo);
-      compras.set(k, g);
-    });
-  compras.forEach((g) => movs.push({ ...g, detalle: `Compra${g.ordenes.length ? ` · ${[...new Set(g.ordenes)].join(", ")}` : ""}` }));
-  [...(data.ordenes || []), ...(data.solicitudes || []), ...(data.servicios || [])].forEach((o) =>
-    (o.consumos || []).filter((c) => ids.has(c.stockId)).forEach((c) =>
-      movs.push({ id: `con:${c.id}`, tipo: "consumo", fecha: c.fecha || "", hora: "", delta: -(Number(c.cantidad) || 0), sedeId: o.sedeId, detalle: `Consumo · ${o.codigo || "orden"}` })));
-  return movs.sort((a, b) => `${b.fecha || ""} ${b.hora || ""}`.localeCompare(`${a.fecha || ""} ${a.hora || ""}`));
-}
-// Registro de un ajuste manual en el propio artículo
-const movimientoManual = (tipo, delta, antes, despues, usuario, detalle) => ({
-  id: uid("mov"), tipo, delta, antes, despues, fecha: fmtDate(new Date()), hora: fmtHora(new Date()),
-  usuarioId: usuario?.id || "", ...(detalle ? { detalle } : {}),
-});
-function BitacoraMaterial({ movs, data, unidad, variasSedes }) {
-  const [limite, setLimite] = useState(10);
-  if (!movs.length) return <p className="text-[11px] py-1" style={cSlate}>Sin movimientos registrados todavía.</p>;
+const PAGINA_MOV = 10;
+function BitacoraMaterial({ ids, data, unidad, variasSedes }) {
+  const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [cargando, setCargando] = useState(true);
+  const [sinConexion, setSinConexion] = useState(false);
+  const llave = ids.join(",");
+  const pendientes = (data.stockMovPend || []).filter((m) => ids.includes(m.stockId));
+  const nPend = pendientes.length;
+  const cargar = async (desde) => {
+    setCargando(true);
+    try {
+      const r = await getStockMovimientos(ids, PAGINA_MOV, desde);
+      setItems((prev) => (desde === 0 ? r.items : [...prev, ...r.items]));
+      setTotal(Number(r.total) || 0);
+      setSinConexion(false);
+    } catch (e) {
+      console.error("No se pudieron leer los movimientos", e);
+      setSinConexion(true);
+    } finally {
+      setCargando(false);
+    }
+  };
+  // Al abrir, y de nuevo cuando lo pendiente se confirma en la base (nPend baja)
+  useEffect(() => {
+    const t = setTimeout(() => cargar(0), 0);
+    return () => clearTimeout(t);
+  }, [llave, nPend]); // eslint-disable-line react-hooks/exhaustive-deps
+  const vistos = new Set(items.map((m) => m.id));
+  const lista = [...pendientes.filter((m) => !vistos.has(m.id)), ...items]
+    .sort((a, b) => `${b.fecha || ""} ${b.hora || ""}`.localeCompare(`${a.fecha || ""} ${a.hora || ""}`));
+  if (!lista.length) {
+    return <p className="text-[11px] py-1" style={cSlate}>{cargando ? "Cargando…" : sinConexion ? "No se pudo leer el historial." : "Sin movimientos registrados."}</p>;
+  }
+  const faltan = Math.max(0, total - items.length);
   return (
     <div className="space-y-1">
-      {movs.slice(0, limite).map((m) => {
+      {lista.map((m) => {
         const et = ETIQ_MOV[m.tipo] || ETIQ_MOV.ajuste;
+        const conSaldo = m.antes != null && m.despues != null;
         return (
           <div key={m.id} className="flex items-center gap-2 text-[11px] flex-wrap" style={cChar}>
             <span className="w-28 shrink-0" style={cSlate}>{m.fecha ? fmtDMY(m.fecha) : "—"}{m.hora ? ` ${m.hora}` : ""}</span>
             <Chip color={et.color}>{et.label}</Chip>
-            <b style={{ color: m.delta < 0 ? COLORS.rojo : COLORS.verde }}>{m.delta > 0 ? "+" : ""}{m.delta} {unidad}</b>
-            {Number.isFinite(m.antes) && Number.isFinite(m.despues) && <span style={cSlate}>({m.antes} → {m.despues})</span>}
+            <b style={{ color: m.delta < 0 ? COLORS.rojo : COLORS.verde }}>{m.delta > 0 ? "+" : ""}{Number(m.delta)} {unidad}</b>
+            {conSaldo && <span style={cSlate}>({Number(m.antes)} → {Number(m.despues)})</span>}
             {m.detalle && <span>{m.detalle}</span>}
             {variasSedes && <span style={cSlate}>· {sedeNombre(data.sedes, m.sedeId)}</span>}
             {m.usuarioId && <span style={cSlate}>· {usuarioNombre(data.usuarios, m.usuarioId)}</span>}
           </div>
         );
       })}
-      {movs.length > limite && (
-        <button type="button" onClick={() => setLimite(limite + 10)} className="text-[11px] font-semibold" style={cOrange}>
-          Mostrar más ({movs.length - limite} restantes)
+      {faltan > 0 && (
+        <button type="button" disabled={cargando} onClick={() => cargar(items.length)} className="text-[11px] font-semibold disabled:opacity-50" style={cOrange}>
+          {cargando ? "Cargando…" : `Mostrar más (${faltan} restantes)`}
         </button>
       )}
     </div>
@@ -11532,14 +11579,15 @@ function InventarioBodega({ data, persist, sedes, editable, user }) {
     const reg = a.porSede[sedeId];
     if (reg) {
       if (cantidad === Number(reg.cantidad)) return;
-      return persist((data) => ({ ...data, stock: data.stock.map((x) => (x.id === reg.id
-        ? { ...x, cantidad, movs: [...(x.movs || []), movimientoManual("ajuste", cantidad - Number(x.cantidad || 0), Number(x.cantidad || 0), cantidad, user, "Ajuste manual en Bodega")] } : x)) }));
+      const idMov = uid("mov"), antes = Number(reg.cantidad) || 0;
+      return persist((data) => conMovStock({ ...data, stock: data.stock.map((x) => (x.id === reg.id ? { ...x, cantidad } : x)) },
+        [nuevoMovStock({ id: idMov, reg, tipo: "ajuste", delta: cantidad - antes, antes, despues: cantidad, usuario: user, detalle: "Ajuste manual en Bodega" })]));
     }
     if (!cantidad) return;
-    persist((data) => ({ ...data, stock: asignarSkus([...(data.stock || []), {
-      id: uid("stk"), sedeId, nombre: a.nombre, unidad: a.unidad, cantidad, costoUnitario: a.costoUnitario, minimo: a.minimo || 0, sku: a.sku || "",
-      movs: [movimientoManual("creado", cantidad, 0, cantidad, user, "Creado en Bodega")],
-    }]) }));
+    const idNuevo = uid("stk"), idMov = uid("mov");
+    persist((data) => conMovStock({ ...data, stock: asignarSkus([...(data.stock || []), {
+      id: idNuevo, sedeId, nombre: a.nombre, unidad: a.unidad, cantidad, costoUnitario: a.costoUnitario, minimo: a.minimo || 0, sku: a.sku || "",
+    }]) }, [nuevoMovStock({ id: idMov, reg: { id: idNuevo, sedeId }, tipo: "creado", delta: cantidad, antes: 0, despues: cantidad, usuario: user, detalle: "Creado en Bodega" })]));
   };
   // Borrar: con una sede filtrada solo se quita de esa sede; si no, de todas
   const borrar = (a) => {
@@ -11718,7 +11766,7 @@ function InventarioBodega({ data, persist, sedes, editable, user }) {
                   <tr style={{ background: COLORS.cream }}>
                     <td colSpan={nCols + (columnas.length > 1 ? 1 : 0)} className="px-3 py-2">
                       <p className="text-[10px] font-semibold uppercase tracking-wide mb-1" style={cSlate}>Movimientos · {a.nombre}</p>
-                      <BitacoraMaterial movs={movimientosMaterial(data, a.enColumnas)} data={data} unidad={a.unidad || "u"} variasSedes={a.enColumnas.length > 1} />
+                      <BitacoraMaterial ids={a.enColumnas.map((x) => x.id)} data={data} unidad={a.unidad || "u"} variasSedes={a.enColumnas.length > 1} />
                     </td>
                   </tr>
                 )}
@@ -11785,8 +11833,9 @@ function InventarioBodega({ data, persist, sedes, editable, user }) {
             <button disabled={!nuevo.nombre.trim() || !nuevo.sedeId
                 || !!mapa.get(claveArticulo(nuevo.nombre))?.porSede[nuevo.sedeId]}
               onClick={() => {
-                persist((data) => ({ ...data, stock: asignarSkus([...(data.stock || []), { ...nuevo, id: uid("stk"), nombre: nuevo.nombre.trim(),
-                  movs: Number(nuevo.cantidad) > 0 ? [movimientoManual("creado", Number(nuevo.cantidad), 0, Number(nuevo.cantidad), user, "Creado en Bodega")] : [] }]) }));
+                const idNuevo = uid("stk"), cantNueva = Number(nuevo.cantidad) || 0;
+                persist((data) => conMovStock({ ...data, stock: asignarSkus([...(data.stock || []), { ...nuevo, id: idNuevo, nombre: nuevo.nombre.trim() }]) },
+                  cantNueva > 0 ? [nuevoMovStock({ id: uid("mov"), reg: { id: idNuevo, sedeId: nuevo.sedeId }, tipo: "creado", delta: cantNueva, antes: 0, despues: cantNueva, usuario: user, detalle: "Creado en Bodega" })] : []));
                 setNuevo(null);
               }}
               className="w-full py-2.5 rounded-md font-semibold text-sm text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
