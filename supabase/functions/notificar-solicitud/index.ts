@@ -53,7 +53,8 @@ async function enviar(suscripciones: Suscripcion[], payload: Record<string, unkn
     } catch (e) {
       const status = (e as { statusCode?: number }).statusCode;
       // 404/410: el dispositivo ya no existe. 401/403: la suscripción se creó con otra llave VAPID (se vuelve a crear al activar)
-      if (status === 404 || status === 410 || status === 401 || status === 403) {
+      const llaveVieja = /VapidPkHashMismatch/.test(String((e as { body?: unknown }).body ?? ""));   // Apple: suscripción de una instalación o llave anterior
+      if (status === 404 || status === 410 || status === 401 || status === 403 || llaveVieja) {
         await supabase.rpc("push_borrar_endpoint", { p_endpoint: s.endpoint });
       } else {
         console.error("Falló un envío push", status, (e as Error).message);
@@ -65,7 +66,7 @@ async function enviar(suscripciones: Suscripcion[], payload: Record<string, unkn
   const buenos = hechos.filter((h) => h.ok).map((h) => h.endpoint);
   if (buenos.length) await supabase.rpc("push_marcar_usadas", { p_endpoints: buenos });
   const errores = hechos.filter((h) => !h.ok).map((h) => ({ status: (h as { status?: number }).status ?? null, mensaje: (h as { mensaje?: string }).mensaje ?? "", cuerpo: (h as { cuerpo?: string }).cuerpo ?? "", servicio: new URL((h as { endpoint: string }).endpoint || "https://desconocido").host }));
-  return { enviados: buenos.length, fallidos: hechos.length - buenos.length, errores, eliminados: hechos.filter((h) => !h.ok && (h as { status?: number }).status && [404, 410, 401, 403].includes((h as { status: number }).status)).length };
+  return { enviados: buenos.length, fallidos: hechos.length - buenos.length, errores, eliminados: hechos.filter((h) => !h.ok && (h as { status?: number }).status && [404, 410, 401, 403].includes((h as { status: number }).status) || /VapidPkHashMismatch/.test((h as { cuerpo?: string }).cuerpo ?? "")).length };
 }
 
 Deno.serve(async (req) => {
