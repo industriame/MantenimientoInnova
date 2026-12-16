@@ -9,6 +9,8 @@ dist-ssr/
 .env
 .env.*
 !.env.example
+# .env.production solo lleva la llave pública VAPID (pública por diseño); ningún secreto
+!.env.production
 
 # Logs
 logs/
