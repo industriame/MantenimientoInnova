@@ -2075,8 +2075,8 @@ function Modal({ title, onClose, children, wide, xl }) {
 function Field({ label, children, hint }) {
   return (
     <div>
-      <label className="text-xs font-semibold" style={cSlate}>{label}</label>
-      <div className="mt-1">{children}</div>
+      <label className="block text-left text-xs font-semibold" style={cSlate}>{label}</label>
+      <div className="mt-0.5">{children}</div>
       {hint && <p className="text-[10px] mt-1" style={cSlate}>{hint}</p>}
     </div>
   );
@@ -2565,7 +2565,7 @@ function FotosEvidencia({ fotos = [], onChange, readOnly, label = "Evidencia del
         {fotos.map((f, i) => (
           <div key={f + i} className="relative">
             <img src={f} alt={`Evidencia ${i + 1}`} onClick={() => setAmpliada(f)}
-              className="rounded-md h-24 w-24 object-cover border cursor-zoom-in" style={bLine} />
+              className="rounded-md h-16 w-16 object-cover border cursor-zoom-in" style={bLine} />
             {!readOnly && (
               <button onClick={() => onChange(fotos.filter((_, j) => j !== i))} title="Quitar foto"
                 className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-white border flex items-center justify-center" style={bLine}>
@@ -2576,7 +2576,7 @@ function FotosEvidencia({ fotos = [], onChange, readOnly, label = "Evidencia del
         ))}
         {!readOnly && (
           <button onClick={() => inputRef.current?.click()} disabled={cargando}
-            className="h-24 w-24 text-[11px] font-semibold rounded-md border border-dashed flex flex-col items-center justify-center gap-1 disabled:opacity-50"
+            className="h-16 w-16 text-[10px] font-semibold rounded-md border border-dashed flex flex-col items-center justify-center gap-0.5 disabled:opacity-50 leading-tight text-center"
             style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
             <Camera size={16} /> {cargando ? "Subiendo…" : fotos.length ? "Agregar otra" : "Adjuntar foto"}
           </button>
@@ -5492,7 +5492,40 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   ];
   const corrige = supervisor;
   const [tipo, setTipo] = useState(soloPlanificar ? "material" : "");
-  const [texto, setTexto] = useState("");
+  /* Notas en curso: lo que el técnico va escribiendo se guarda solo (en el equipo al instante y en la orden poco
+     después) y se conserva aunque cierre el popup o recargue, hasta que lo registre en la bitácora. */
+  const llaveBorrador = `borrador-bitacora:${item.id}`;
+  const [texto, setTextoRaw] = useState(() => {
+    try { return localStorage.getItem(llaveBorrador) ?? (item.borrador || ""); } catch { return item.borrador || ""; }
+  });
+  const [estBorrador, setEstBorrador] = useState("");
+  const temporizador = useRef(null);
+  const ultimoTexto = useRef(texto);
+  const guardarBorrador = (v) => {
+    clearTimeout(temporizador.current); temporizador.current = null;
+    if ((item.borrador || "") !== v) acciones.updateActividad(item, { borrador: v }, { sinRegistro: true });
+    setEstBorrador(v ? "guardado" : "");
+  };
+  const setTexto = (v) => {
+    setTextoRaw(v); ultimoTexto.current = v;
+    try { if (v) localStorage.setItem(llaveBorrador, v); else localStorage.removeItem(llaveBorrador); } catch { /* sin almacenamiento: queda solo en la orden */ }
+    setEstBorrador("guardando");
+    clearTimeout(temporizador.current);
+    temporizador.current = setTimeout(() => guardarBorrador(v), 900);
+  };
+  // Al cerrar el popup (o recargar) lo pendiente se guarda de una vez
+  useEffect(() => {
+    const guardarPendiente = () => { if (temporizador.current) { clearTimeout(temporizador.current); temporizador.current = null; acciones.updateActividad(item, { borrador: ultimoTexto.current }, { sinRegistro: true }); } };
+    document.addEventListener("visibilitychange", guardarPendiente);
+    return () => { document.removeEventListener("visibilitychange", guardarPendiente); guardarPendiente(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const bloqueNotas = (placeholder) => (
+    <div>
+      <textarea value={texto} onChange={(e) => setTexto(e.target.value)} rows={2} placeholder={placeholder}
+        className={`${inputCls} resize-none bg-white`} style={inputStyle} />
+      {texto && <p className="text-[10px] text-right mt-0.5" style={cSlate}>{estBorrador === "guardando" ? "Guardando…" : "Borrador guardado"}</p>}
+    </div>
+  );
   const [materiales, setMateriales] = useState([]);
   const [motivo, setMotivo] = useState(MOTIVOS_ESPERA[0]);
   const [nuevaFecha, setNuevaFecha] = useState("");
@@ -5541,14 +5574,12 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   if (porIniciar) {
     return (
       <div className="rounded-md p-2.5 space-y-2" style={{ background: `${COLORS.orange}0D`, border: `1px solid ${COLORS.orange}33` }}>
-        <p className="text-[11px]" style={cSlate}>
-          Al iniciarla pasa a En proceso y queda anotada la fecha y hora de inicio.{esPrev && (item.checklist || []).length > 0 ? " Ahí se abre el procedimiento para llenarlo." : ""} Después podrás registrar avances, esperas o finalizarla; el material y los servicios se agregan en sus propias secciones.
-        </p>
         <MomentoRegistro valor={momIni} onChange={setMomIni} minimo={minCreacion} etiqueta="Fecha y hora de inicio" />
         <button type="button" onClick={iniciar} disabled={enviando || !momIniOk}
           className="w-full py-2.5 rounded-md text-sm font-semibold text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
           Iniciar orden
         </button>
+        {bloqueNotas("Notas de la orden: se guardan solas hasta que las registres")}
       </div>
     );
   }
@@ -5840,10 +5871,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
       {tipo === "material" && (
         <>
-          <p className="text-[11px]" style={cSlate}>
-            Materiales que necesita esta orden, con la cantidad total. Lo disponible en la bodega de la sede queda
-            <b> planificado</b> y se descuenta al finalizar; solo lo que falta pasa a <b>Pendientes de compra</b>.
-          </p>
           <ListaMateriales materiales={materiales} onChange={setMateriales} pedidosDe={pedidosDe}
             stock={sinExistencias} textoBoton="Buscar en el kardex o escribir el material…" />
         </>
@@ -5856,15 +5883,9 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       {tipo === "servicio" && (
         <p className="text-[11px] font-semibold" style={cChar}>Detalle específicamente el servicio requerido</p>
       )}
-      {conUsados && (conStock.length > 0 || serviciosFinal.length > 0) && (
-        <p className="text-[11px] font-semibold" style={cChar}>Confirma los materiales y servicios de la orden antes de finalizar</p>
-      )}
       {conUsados && conStock.length > 0 && (
         <div className="rounded-md p-2 space-y-1.5 bg-white border" style={bLine}>
           <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Materiales usados de bodega</p>
-          {usados.length === 0 && (
-            <p className="text-[11px]" style={cSlate}>Si usaste material de bodega, agrégalo: se descuenta al finalizar.</p>
-          )}
           {usados.map((u, i) => {
             const art = stock.find((a) => a.id === u.stockId);
             if (!art) return null;
@@ -5972,13 +5993,10 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
           Falta marcar {checklistPend} {checklistPend === 1 ? "punto" : "puntos"} del checklist para finalizar.
         </p>
       )}
-      {tipo && (
-        <textarea value={texto} onChange={(e) => setTexto(e.target.value)} rows={2} placeholder={placeholder}
-          className={`${inputCls} resize-none bg-white`} style={inputStyle} />
-      )}
+      {bloqueNotas(tipo ? placeholder : "Notas de la orden: se guardan solas hasta que las registres")}
       {tipo === "servicio" && (
         <>
-          <Field label="Observación de lo realizado" hint="Queda en la bitácora de esta orden; no va en el detalle del servicio.">
+          <Field label="Observación de lo realizado">
             <textarea value={obsServ} onChange={(e) => setObsServ(e.target.value)} rows={2}
               placeholder="Qué se revisó o se hizo en la visita…"
               className={`${inputCls} resize-none bg-white`} style={inputStyle} />
@@ -5992,15 +6010,10 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
               </button>
             ))}
           </div>
-          <p className="text-[11px]" style={cSlate}>
-            {modoServ === "espera"
-              ? "Esta orden queda En espera · servicio y se cierra sola cuando el servicio se finalice."
-              : "Esta orden se cierra como reparación paliativa; la solución definitiva queda en el servicio."}
-          </p>
         </>
       )}
       {tipo === "finalizada" && paliativa && (
-        <Field label="¿Qué falta para la solución definitiva?" hint="Será el título de la orden correctiva nueva.">
+        <Field label="¿Qué falta para la solución definitiva?">
           <textarea value={falta} onChange={(e) => setFalta(e.target.value)} rows={2}
             placeholder="Ej. Cambiar el grifo completo"
             className={`${inputCls} resize-none bg-white`} style={inputStyle} />
@@ -6303,7 +6316,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
       </button>
 
       {open && (
-        <div className="px-2.5 pb-2.5 space-y-2.5 border-t pt-2.5" style={bLine}>
+        <div className="px-2.5 pb-2.5 space-y-2 border-t pt-2" style={bLine}>
           {esSupervisor && (
             <div className="flex justify-end">
               <button type="button" onClick={() => setCorrigiendo(!corrigiendo)}
@@ -6318,6 +6331,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
               Programada: {item.fechaProgramada || "—"}
               {Number(item.duracionValor) > 0 ? ` · Tiempo estimado: ${cargaTexto(minutosDe(item))}` : ""}
               {!esPrev && item.solicitanteId ? ` · Solicitó: ${usuarioNombre(data.usuarios, item.solicitanteId)}` : ""}
+              {!esServ && !permitirReasignar && item.tecnicoId ? ` · Responsable: ${usuarioNombre(data.usuarios, item.tecnicoId)}` : ""}
             </p>
           ) : (
             <>
@@ -6414,8 +6428,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           {/* El responsable solo se reasigna desde Programación (rol admin);
               el técnico lo ve de solo lectura para saber a quién le toca. */}
           {!esServ && (permitirReasignar ? (
-            <Field label="Responsable"
-              hint={`Técnicos con ${sedeNombre(data.sedes, item.sedeId)} a cargo. Reasignar aquí actualiza a quién le aparece en Actividades.`}>
+            <Field label="Responsable">
               <select value={tecnicoId} onChange={(e) => setTecnicoId(e.target.value)}
                 className="w-full border rounded-md px-2 py-2 text-sm" style={inputStyle}>
                 <option value="">Sin asignar</option>
@@ -6424,11 +6437,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
                 ))}
               </select>
             </Field>
-          ) : (
-            <Field label="Responsable">
-              <ReadOnly>{usuarioNombre(data.usuarios, item.tecnicoId)}</ReadOnly>
-            </Field>
-          ))}
+          ) : null)}
 
           {/* El técnico puede ponerle fecha a sus pendientes desde aquí; al
               guardar pasa a Programada. Es el mismo efecto que activarla en
@@ -6533,12 +6542,10 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
                 {item.detalle && <Field label="Detalle del trabajo"><ReadOnly>{item.detalle}</ReadOnly></Field>}
               </>
             ) : !esPrev && (
-              <Field label="Descripción de la solicitud">
-                <ReadOnly>
-                  {item.descripcion}
-                  {item.origenCodigo && <span className="block text-[11px] mt-0.5" style={cSlate}>Continuación de {item.origenCodigo}</span>}
-                </ReadOnly>
-              </Field>
+              <p className="text-xs" style={cChar}>
+                {item.descripcion}
+                {item.origenCodigo && <span className="block text-[11px] mt-0.5" style={cSlate}>Continuación de {item.origenCodigo}</span>}
+              </p>
             )
           )}
 
@@ -6586,7 +6593,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           </Field>}
 
           {/* La orden se lee de arriba abajo: materiales, servicios, fotos y, al final, la bitácora (observaciones y estado) */}
-          <Field label="Materiales" hint="Se agregan aquí o desde Planificar. Para cambiar una cantidad, quita el material y vuelve a agregarlo.">
+          <Field label="Materiales">
             {esServ
               ? <PedidosOrden item={item} acciones={acciones} supervisor={esSupervisor} />
               : <MaterialesOrden item={item} data={data} acciones={acciones} supervisor={esSupervisor} />}
@@ -6602,7 +6609,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             onRegistrar={registrarConsumo} onQuitar={quitarConsumo}
             readOnly={item.estado === "completada" && !corrige} soloLista={!corrige} />
           {(esPrev || esCorr) && (
-            <Field label="Servicios externos" hint="Se agregan igual que un material, dentro de esta orden. Si no están en el tarifario, el supervisor los valora en el módulo Servicios.">
+            <Field label="Servicios externos">
               <ServiciosOrden item={item} data={data} acciones={acciones} supervisor={esSupervisor} />
             </Field>
           )}
@@ -6610,7 +6617,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             onChange={(fotos) => acciones.updateActividad(item, patchFotosSolicitud(fotos), { sinRegistro: true })} />
           <FotosEvidencia fotos={fotosDe(item)} onChange={(fotos) => acciones.updateActividad(item, patchFotos(item, fotos))}
             carpeta={esPrev ? "ordenes" : esServ ? "servicios" : "solicitudes"} />
-          <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : "Observaciones y estado de la orden."}>
+          <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : undefined}>
             <RegistroOrden texto={item.observaciones}
               onEditar={corrige ? (t) => acciones.updateActividad(item, { observaciones: t }, { sinRegistro: true }) : undefined} />
           </Field>
