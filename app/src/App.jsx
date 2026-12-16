@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useMemo,
   useRef,
+  Fragment,
 } from "react";
 import jsQR from "jsqr";
 import logoISE from "./assets/Logo_ISE.png";       // tu logo (IndustriaMe / ISE)
@@ -1644,7 +1645,8 @@ function useAcciones(data, persist, usuario) {
     },
     // Devolver a bodega lo cargado por error
     devolverStock: (item, consumo) => {
-      const stock = data.stock.map((x) => (x.id === consumo.stockId ? { ...x, cantidad: x.cantidad + consumo.cantidad } : x));
+      const stock = data.stock.map((x) => (x.id === consumo.stockId
+        ? { ...x, cantidad: x.cantidad + consumo.cantidad, movs: [...(x.movs || []), movimientoManual("devolucion", consumo.cantidad, x.cantidad, x.cantidad + consumo.cantidad, usuario, `Devuelto desde ${item.codigo || "una orden"}`)] } : x));
       const sinConsumo = (a) => ({ ...a, consumos: (a.consumos || []).filter((c) => c.id !== consumo.id) });
       if (item.tipo === "preventivo") {
         return persist({ ...data, stock, ordenes: data.ordenes.map((o) => (o.id === item.id ? sinConsumo(o) : o)) });
@@ -5533,7 +5535,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   const [enviando, setEnviando] = useState(false);
   const [hecho, setHecho] = useState("");
   // Material de bodega que se descuenta al finalizar
-  const [usados, setUsados] = useState([]);
   // Servicios de la orden que se confirman como realizados al finalizar
   const [servOk, setServOk] = useState([]);
   // Cierre definitivo o paliativo (funciona, pero falta la solución de fondo)
@@ -5668,6 +5669,10 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   // Solo al finalizar: ahí se confirman los materiales y servicios de la lista de la orden
   const conUsados = !soloPlanificar && tipo === "finalizada";
   const serviciosFinal = lineasDe(item).filter((l) => !["rechazada", "ejecutado"].includes(l.estado));
+  // Al finalizar se descuenta de bodega lo planificado de la orden que ya está en el kardex; se agrega o se quita desde "Materiales"
+  const usados = conUsados ? (item.necesidades || [])
+    .filter((n) => n.stockId && n.estado !== "cancelado" && !n.noRequerido && !n.consumido && conStock.some((a) => a.id === n.stockId))
+    .map((n) => ({ necId: n.id, stockId: n.stockId, cantidad: String(n.cantidad || 1), usar: true })) : [];
   const consumosSel = conUsados ? usados
     .filter((u) => u.usar && cantNum(u.cantidad) > 0)
     .map((u) => ({ art: stock.find((a) => a.id === u.stockId), cantidad: cantNum(u.cantidad), necId: u.necId }))
@@ -5707,7 +5712,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
 
   const limpiar = (msg) => {
     setTipo(""); setTexto(""); setMateriales([]); setMotivo(MOTIVOS_ESPERA[0]);
-    setNuevaFecha(""); setConfirmar(false); setUsados([]); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]);
+    setNuevaFecha(""); setConfirmar(false); setServOk([]); setPaliativa(false); setFalta(""); setNoReq([]);
     setObsServ(""); setModoServ("espera"); setHecho(msg); setMom(null); setMinTrab("");
     setTimeout(() => setHecho(""), 2500);
   };
@@ -5837,9 +5842,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   /* Al elegir Finalizar se proponen los materiales pedidos en la orden que
      están en el kardex (y no se cancelaron ni se cargaron ya). */
   const proponerUsados = () => {
-    setUsados((item.necesidades || [])
-      .filter((n) => n.stockId && n.estado !== "cancelado" && !n.consumido && conStock.some((a) => a.id === n.stockId))
-      .map((n) => ({ necId: n.id, stockId: n.stockId, cantidad: String(n.cantidad || 1), usar: true })));
     setServOk(lineasDe(item).filter((l) => l.estado === "aprobada").map((l) => l.id));
   };
   const boton = (k) => {
@@ -5883,41 +5885,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       {tipo === "servicio" && (
         <p className="text-[11px] font-semibold" style={cChar}>Detalle específicamente el servicio requerido</p>
       )}
-      {conUsados && conStock.length > 0 && (
-        <div className="rounded-md p-2 space-y-1.5 bg-white border" style={bLine}>
-          <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Materiales usados de bodega</p>
-          {usados.map((u, i) => {
-            const art = stock.find((a) => a.id === u.stockId);
-            if (!art) return null;
-            const set = (p) => setUsados(usados.map((x, j) => (j === i ? { ...x, ...p } : x)));
-            const excede = u.usar && cantNum(u.cantidad) > art.cantidad;
-            return (
-              <div key={i}>
-                <div className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={u.usar} onChange={(e) => set({ usar: e.target.checked })} className="shrink-0" />
-                  <div className="flex-1 min-w-0 text-left">
-                    <p className="text-xs font-semibold break-words" style={{ ...cChar, opacity: u.usar ? 1 : 0.5 }}>{art.nombre}</p>
-                    <p className="text-[10px]" style={cSlate}>{u.necId ? "Pedido en la orden" : "Agregado"} · en bodega: {art.cantidad} {art.unidad}</p>
-                  </div>
-                  <input type="text" inputMode="decimal" value={u.cantidad} disabled={!u.usar}
-                    onChange={(e) => set({ cantidad: e.target.value.replace(/[^0-9.,]/g, "") })}
-                    className="w-14 border rounded-md px-1.5 py-1.5 text-xs outline-none bg-white disabled:opacity-50" style={inputStyle} />
-                  <span className="text-[10px] w-8" style={cSlate}>{art.unidad}</span>
-                  {!u.necId && (
-                    <button type="button" onClick={() => setUsados(usados.filter((_, j) => j !== i))} className="p-1" title="Quitar">
-                      <X size={13} color={COLORS.slate} />
-                    </button>
-                  )}
-                </div>
-                {excede && <p className="text-[10px] mt-0.5" style={{ color: COLORS.ambar }}>En bodega solo hay {art.cantidad} {art.unidad}: la existencia quedará en cero.</p>}
-              </div>
-            );
-          })}
-          <SelectorArticulo articulos={conStock.filter((a) => !usados.some((u) => u.stockId === a.id))} value=""
-            textoBoton="Agregar material de bodega…"
-            onChange={(id) => setUsados([...usados, { stockId: id, cantidad: "1", usar: true }])} />
-        </div>
-      )}
       {conUsados && serviciosFinal.length > 0 && (
         <div className="rounded-md p-2 space-y-1.5 bg-white border" style={bLine}>
           <p className="text-[10px] font-semibold uppercase tracking-wide" style={cSlate}>Servicios realizados</p>
@@ -5934,7 +5901,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
               </label>
             );
           })}
-          <p className="text-[10px]" style={cSlate}>Los marcados pasan a Ejecutado en el módulo Servicios. Los no aprobados no se pueden dar por realizados.</p>
         </div>
       )}
       {tipo === "finalizada" && (
@@ -5948,14 +5914,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
               </button>
             ))}
           </div>
-          {paliativa && (
-            <>
-              <p className="text-[11px]" style={cSlate}>
-                El equipo queda funcionando, pero falta la solución de fondo. La orden se cierra y se crea una
-                <b> orden correctiva nueva</b> en Sin programar, enlazada a esta, para la solución definitiva.
-              </p>
-            </>
-          )}
         </div>
       )}
       {tipo === "finalizada" && sinEntregar.length > 0 && (
@@ -6040,6 +5998,23 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
             className="w-full border rounded-md px-2 py-2 text-sm bg-white" style={inputStyle} />
         </Field>
       )}
+      {confirmar && (() => {
+        const hechos = (item.consumos || []).map((c) => `${c.nombre} × ${c.cantidad} ${c.unidad || "u"}`);
+        const porDescontar = consumosSel.map((c) => `${c.art.nombre} × ${c.cantidad} ${c.art.unidad || "u"}`);
+        const lista = [...hechos, ...porDescontar];
+        const excede = consumosSel.filter((c) => c.cantidad > c.art.cantidad);
+        return (
+          <div className="rounded-md p-2 text-[11px] text-left space-y-1" style={{ background: lista.length ? COLORS.cream : `${COLORS.ambar}1F`, color: COLORS.charcoal }}>
+            {lista.length ? (
+              <p>Se finalizará la orden con los materiales: <b>{lista.join("; ")}</b>.</p>
+            ) : (
+              <p><b>Esta orden no tiene materiales.</b> ¿Seguro que quieres finalizarla sin materiales?</p>
+            )}
+            {excede.length > 0 && <p style={{ color: COLORS.ambar }}>En bodega no alcanza {excede.map((c) => c.art.nombre).join(", ")}: la existencia quedará en cero.</p>}
+            {paliativa && <p>Se creará una orden correctiva nueva para la solución definitiva.</p>}
+          </div>
+        );
+      })()}
       {tipo && (
         confirmar ? (
           <div className="flex gap-1.5">
@@ -6049,7 +6024,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
             </button>
             <button type="button" onClick={registrar} disabled={enviando}
               className="flex-1 py-2 rounded-md text-xs font-semibold text-white disabled:opacity-40" style={{ background: COLORS.verde }}>
-              Sí, finalizar la orden
+              {consumosSel.length || (item.consumos || []).length ? "Sí, finalizar" : "Sí, finalizar sin materiales"}
             </button>
           </div>
         ) : (
@@ -6060,12 +6035,6 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
               : tipo === "servicio" ? "Crear orden de servicio" : tipo === "continua" ? "Reprogramar" : "Registrar"}
           </button>
         )
-      )}
-      {confirmar && (
-        <p className="text-[11px] text-center" style={cSlate}>
-          Se registrará la fecha y hora de cierre y la orden quedará completada.
-          {paliativa ? " Se creará una orden correctiva nueva para la solución definitiva." : ""}
-        </p>
       )}
       {hecho && (
         <p className="text-[11px] font-semibold flex items-center gap-1" style={{ color: COLORS.verde }}>
@@ -11369,18 +11338,82 @@ function VistaBodega({ data, persist, sedes, editable, user, foco }) {
       {vista === "compras"
         ? <PendientesCompra data={data} persist={persist} sedes={sedes} editable={editable} user={user} />
         : vista === "ingresos" ? <IngresosBodega data={data} sedes={sedes} editable={editable} />
-        : <InventarioBodega data={data} persist={persist} sedes={sedes} editable={editable} />}
+        : <InventarioBodega data={data} persist={persist} sedes={sedes} editable={editable} user={user} />}
     </div>
   );
 }
 
-function InventarioBodega({ data, persist, sedes, editable }) {
+/* Bitácora de un material: todo lo que movió su existencia. Se arma con lo que ya está guardado
+   (compras entregadas y consumos de las órdenes) más los ajustes manuales que la bodega anota
+   en el propio registro (movs). Lo ocurrido antes de que existiera el registro de ajustes no se puede reconstruir. */
+const ETIQ_MOV = {
+  creado: { label: "Creado", color: "#3B6EA5" },
+  ingreso: { label: "Ingreso por compra", color: COLORS.verde },
+  consumo: { label: "Consumo", color: COLORS.rojo },
+  devolucion: { label: "Devuelto a bodega", color: COLORS.ambar },
+  ajuste: { label: "Ajuste", color: COLORS.slate },
+};
+function movimientosMaterial(data, registros) {
+  const ids = new Set(registros.map((r) => r.id));
+  const movs = [];
+  registros.forEach((r) => (r.movs || []).forEach((m) => movs.push({ ...m, sedeId: r.sedeId })));
+  const compras = new Map();
+  necesidadesDe(data, null)
+    .filter((r) => r.n.estado === "entregado" && ids.has(r.n.stockId) && r.n.nombreBodega)
+    .forEach((r) => {
+      const k = r.n.ingresoId || r.n.id;
+      const g = compras.get(k) || { id: `ing:${k}`, tipo: r.n.ingresoNuevo ? "creado" : "ingreso", fecha: r.n.fechaEstado || "", hora: r.n.horaEstado || "", delta: 0, sedeId: r.orden.sedeId, usuarioId: r.n.actualizadoPor, ordenes: [] };
+      g.delta += Number(r.n.cantidadComprada ?? r.n.cantidad) || 0;
+      if (r.orden.codigo) g.ordenes.push(r.orden.codigo);
+      compras.set(k, g);
+    });
+  compras.forEach((g) => movs.push({ ...g, detalle: `Compra${g.ordenes.length ? ` · ${[...new Set(g.ordenes)].join(", ")}` : ""}` }));
+  [...(data.ordenes || []), ...(data.solicitudes || []), ...(data.servicios || [])].forEach((o) =>
+    (o.consumos || []).filter((c) => ids.has(c.stockId)).forEach((c) =>
+      movs.push({ id: `con:${c.id}`, tipo: "consumo", fecha: c.fecha || "", hora: "", delta: -(Number(c.cantidad) || 0), sedeId: o.sedeId, detalle: `Consumo · ${o.codigo || "orden"}` })));
+  return movs.sort((a, b) => `${b.fecha || ""} ${b.hora || ""}`.localeCompare(`${a.fecha || ""} ${a.hora || ""}`));
+}
+// Registro de un ajuste manual en el propio artículo
+const movimientoManual = (tipo, delta, antes, despues, usuario, detalle) => ({
+  id: uid("mov"), tipo, delta, antes, despues, fecha: fmtDate(new Date()), hora: fmtHora(new Date()),
+  usuarioId: usuario?.id || "", ...(detalle ? { detalle } : {}),
+});
+function BitacoraMaterial({ movs, data, unidad, variasSedes }) {
+  const [limite, setLimite] = useState(10);
+  if (!movs.length) return <p className="text-[11px] py-1" style={cSlate}>Sin movimientos registrados todavía.</p>;
+  return (
+    <div className="space-y-1">
+      {movs.slice(0, limite).map((m) => {
+        const et = ETIQ_MOV[m.tipo] || ETIQ_MOV.ajuste;
+        return (
+          <div key={m.id} className="flex items-center gap-2 text-[11px] flex-wrap" style={cChar}>
+            <span className="w-28 shrink-0" style={cSlate}>{m.fecha ? fmtDMY(m.fecha) : "—"}{m.hora ? ` ${m.hora}` : ""}</span>
+            <Chip color={et.color}>{et.label}</Chip>
+            <b style={{ color: m.delta < 0 ? COLORS.rojo : COLORS.verde }}>{m.delta > 0 ? "+" : ""}{m.delta} {unidad}</b>
+            {Number.isFinite(m.antes) && Number.isFinite(m.despues) && <span style={cSlate}>({m.antes} → {m.despues})</span>}
+            {m.detalle && <span>{m.detalle}</span>}
+            {variasSedes && <span style={cSlate}>· {sedeNombre(data.sedes, m.sedeId)}</span>}
+            {m.usuarioId && <span style={cSlate}>· {usuarioNombre(data.usuarios, m.usuarioId)}</span>}
+          </div>
+        );
+      })}
+      {movs.length > limite && (
+        <button type="button" onClick={() => setLimite(limite + 10)} className="text-[11px] font-semibold" style={cOrange}>
+          Mostrar más ({movs.length - limite} restantes)
+        </button>
+      )}
+    </div>
+  );
+}
+
+function InventarioBodega({ data, persist, sedes, editable, user }) {
   const [fSede, setFSede] = useState("todas");
   const [nuevo, setNuevo] = useState(null);
   const [q, setQ] = useState("");
   const [fEstado, setFEstado] = useState("todos");
   const [fSku, setFSku] = useState("");
   const [orden, setOrden] = useState({ col: "nombre", asc: true });
+  const [abiertoMov, setAbiertoMov] = useState(null);   // artículo con la bitácora desplegada
 
   // Si la sede elegida deja de estar disponible, se vuelve a ver todas
   const sedeIds = sedes.map((s) => s.id);
@@ -11448,10 +11481,15 @@ function InventarioBodega({ data, persist, sedes, editable }) {
   const setCantidad = (a, sedeId, v) => {
     const cantidad = Number(v) || 0;
     const reg = a.porSede[sedeId];
-    if (reg) return setRegistros([reg.id], { cantidad });
+    if (reg) {
+      if (cantidad === Number(reg.cantidad)) return;
+      return persist((data) => ({ ...data, stock: data.stock.map((x) => (x.id === reg.id
+        ? { ...x, cantidad, movs: [...(x.movs || []), movimientoManual("ajuste", cantidad - Number(x.cantidad || 0), Number(x.cantidad || 0), cantidad, user, "Ajuste manual en Bodega")] } : x)) }));
+    }
     if (!cantidad) return;
     persist((data) => ({ ...data, stock: asignarSkus([...(data.stock || []), {
       id: uid("stk"), sedeId, nombre: a.nombre, unidad: a.unidad, cantidad, costoUnitario: a.costoUnitario, minimo: a.minimo || 0, sku: a.sku || "",
+      movs: [movimientoManual("creado", cantidad, 0, cantidad, user, "Creado en Bodega")],
     }]) }));
   };
   // Borrar: con una sede filtrada solo se quita de esa sede; si no, de todas
@@ -11519,7 +11557,7 @@ function InventarioBodega({ data, persist, sedes, editable }) {
   const vacio = enAlcance.length === 0
     ? (fSede === "todas" ? "Aún no hay artículos en bodega." : "Esta sede aún no tiene artículos en bodega.")
     : "Ningún artículo coincide con la búsqueda.";
-  const nCols = 4 + columnas.length + (editable ? 3 : 0);
+  const nCols = 5 + columnas.length + (editable ? 3 : 0);
 
   return (
     <div className="mt-4">
@@ -11572,6 +11610,7 @@ function InventarioBodega({ data, persist, sedes, editable }) {
               <th className={thPlano} style={cSlate}>Unidad</th>
               {th("sku", "SKU")}
               {th("estado", "Estado")}
+              <th className={thPlano} />
               {editable && <th className={thPlano} />}
             </tr>
             <tr style={{ background: COLORS.cream }}>
@@ -11597,6 +11636,7 @@ function InventarioBodega({ data, persist, sedes, editable }) {
                   {FILTROS_BODEGA.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
                 </select>
               </th>
+              {vacioTh}
               {editable && vacioTh}
             </tr>
           </thead>
@@ -11604,7 +11644,8 @@ function InventarioBodega({ data, persist, sedes, editable }) {
             {visibles.map((a) => {
               const est = META_ESTADO[a.estado];
               return (
-                <tr key={a.key} className="bg-white" style={{ borderTop: `1px solid ${COLORS.line}` }}>
+                <Fragment key={a.key}>
+                <tr className="bg-white" style={{ borderTop: `1px solid ${COLORS.line}` }}>
                   <td className={`${td} sticky left-0 z-[1] bg-white`} style={{ minWidth: 150, maxWidth: 260, boxShadow: `1px 0 0 ${COLORS.line}` }}>{campoNombre(a)}{chipOrigen(a)}</td>
                   {columnas.map((s) => (
                     <td key={s.id} className={`${td} text-center`}>{campoCantidad(a, s, 52)}</td>
@@ -11615,8 +11656,24 @@ function InventarioBodega({ data, persist, sedes, editable }) {
                   <td className={td}>{campoUnidad(a, 52)}</td>
                   <td className={td}>{campoSku(a)}</td>
                   <td className={td}><Chip color={est.color}>{est.label}</Chip></td>
+                  <td className={td}>
+                    <button type="button" onClick={() => setAbiertoMov(abiertoMov === a.key ? null : a.key)} title="Movimientos del material"
+                      className="flex items-center gap-1 text-[10px] font-semibold px-1.5 py-1 rounded border bg-white whitespace-nowrap"
+                      style={{ borderColor: COLORS.line, color: abiertoMov === a.key ? COLORS.orange : COLORS.charcoal }}>
+                      <Clock size={11} /> Movimientos
+                    </button>
+                  </td>
                   {editable && <td className={td}><DeleteBtn onConfirm={() => borrar(a)} /></td>}
                 </tr>
+                {abiertoMov === a.key && (
+                  <tr style={{ background: COLORS.cream }}>
+                    <td colSpan={nCols + (columnas.length > 1 ? 1 : 0)} className="px-3 py-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide mb-1" style={cSlate}>Movimientos · {a.nombre}</p>
+                      <BitacoraMaterial movs={movimientosMaterial(data, a.enColumnas)} data={data} unidad={a.unidad || "u"} variasSedes={a.enColumnas.length > 1} />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
             {visibles.length === 0 && (
@@ -11679,7 +11736,8 @@ function InventarioBodega({ data, persist, sedes, editable }) {
             <button disabled={!nuevo.nombre.trim() || !nuevo.sedeId
                 || !!mapa.get(claveArticulo(nuevo.nombre))?.porSede[nuevo.sedeId]}
               onClick={() => {
-                persist((data) => ({ ...data, stock: asignarSkus([...(data.stock || []), { ...nuevo, id: uid("stk"), nombre: nuevo.nombre.trim() }]) }));
+                persist((data) => ({ ...data, stock: asignarSkus([...(data.stock || []), { ...nuevo, id: uid("stk"), nombre: nuevo.nombre.trim(),
+                  movs: Number(nuevo.cantidad) > 0 ? [movimientoManual("creado", Number(nuevo.cantidad), 0, Number(nuevo.cantidad), user, "Creado en Bodega")] : [] }]) }));
                 setNuevo(null);
               }}
               className="w-full py-2.5 rounded-md font-semibold text-sm text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
