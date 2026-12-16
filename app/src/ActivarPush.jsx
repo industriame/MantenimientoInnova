@@ -98,10 +98,26 @@ export default function ActivarPush({ user }) {
     } finally { setOcupado(false); }
   };
 
+  // Quita la suscripción de este dispositivo y crea otra con la llave actual
+  const resuscribir = async () => {
+    const reg = await registro();
+    const vieja = await reg.pushManager.getSubscription();
+    if (vieja) { await pushBorrar(user.id, user.clave, vieja.endpoint).catch(() => {}); await vieja.unsubscribe(); }
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: aUint8(VAPID) });
+    await pushRegistrar(user.id, user.clave, sub.toJSON(), navigator.userAgent);
+  };
+
   const probar = async () => {
     setOcupado(true); setMensaje("");
-    try { await pushPrueba(user.id, user.clave); setMensaje("Prueba enviada: debería llegarte en unos segundos."); }
-    catch { setMensaje("No se pudo enviar la prueba."); }
+    try {
+      let r = await pushPrueba(user.id, user.clave);
+      // El servicio de push rechazó la llave de esta suscripción (se creó con otra): se rehace una vez y se reintenta
+      if (!r.enviados && (r.errores || []).some((e) => /VapidPkHashMismatch|BadJwtToken|InvalidSignature/i.test(e.cuerpo || e.mensaje || ""))) {
+        await resuscribir();
+        r = await pushPrueba(user.id, user.clave);
+      }
+      setMensaje(r.enviados ? "Prueba enviada: debería llegarte en unos segundos." : "El servicio de notificaciones rechazó el envío. Desactiva y vuelve a activar.");
+    } catch { setMensaje("No se pudo enviar la prueba."); }
     finally { setOcupado(false); }
   };
 
