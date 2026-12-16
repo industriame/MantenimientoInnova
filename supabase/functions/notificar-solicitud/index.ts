@@ -58,13 +58,14 @@ async function enviar(suscripciones: Suscripcion[], payload: Record<string, unkn
       } else {
         console.error("Falló un envío push", status, (e as Error).message);
       }
-      return { endpoint: s.endpoint, ok: false, status };
+      return { endpoint: s.endpoint, ok: false, status, mensaje: (e as Error).message, cuerpo: String((e as { body?: unknown }).body ?? "").slice(0, 300) };
     }
   }));
   const hechos = resultados.map((r) => (r.status === "fulfilled" ? r.value : { endpoint: "", ok: false }));
   const buenos = hechos.filter((h) => h.ok).map((h) => h.endpoint);
   if (buenos.length) await supabase.rpc("push_marcar_usadas", { p_endpoints: buenos });
-  return { enviados: buenos.length, fallidos: hechos.length - buenos.length, eliminados: hechos.filter((h) => !h.ok && (h as { status?: number }).status && [404, 410, 401, 403].includes((h as { status: number }).status)).length };
+  const errores = hechos.filter((h) => !h.ok).map((h) => ({ status: (h as { status?: number }).status ?? null, mensaje: (h as { mensaje?: string }).mensaje ?? "", cuerpo: (h as { cuerpo?: string }).cuerpo ?? "", servicio: new URL((h as { endpoint: string }).endpoint || "https://desconocido").host }));
+  return { enviados: buenos.length, fallidos: hechos.length - buenos.length, errores, eliminados: hechos.filter((h) => !h.ok && (h as { status?: number }).status && [404, 410, 401, 403].includes((h as { status: number }).status)).length };
 }
 
 Deno.serve(async (req) => {
@@ -94,7 +95,8 @@ async function atender(req: Request): Promise<Response> {
       title: "Notificación de prueba", body: "Si ves esto, las notificaciones funcionan en este dispositivo.",
       tag: "prueba", url: "/",
     });
-    return json({ ok: true, ...r });
+    // La llave pública no es secreta: se devuelve para poder comprobar que coincide con la de la app
+    return json({ ok: true, ...r, llavePublicaServidor: (Deno.env.get("VAPID_PUBLIC_KEY") ?? "").trim().replace(/^["']+|["']+$/g, "") });
   }
 
   // ---- Solicitud nueva (viene del trigger) ----
