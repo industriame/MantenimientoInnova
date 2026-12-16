@@ -97,3 +97,12 @@ export async function uploadFile(path, blob, bucket = BUCKET_EVIDENCIAS) {
   }
   return `${SUPABASE_URL}/storage/v1/object/public/${bucket}/${path}`;
 }
+
+/**
+ * Página de la bitácora de movimientos de bodega (más reciente primero).
+ * @param {string[]} stockIds registros de stock del artículo (uno por sede)
+ * @returns {Promise<{total:number, items:object[]}>}
+ */
+export async function getStockMovimientos(stockIds, limite = 10, desde = 0) {
+  return rpc("get_stock_movimientos", { p_stock_ids: stockIds, p_limite: limite, p_desde: desde });
+}
