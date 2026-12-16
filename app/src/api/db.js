@@ -106,3 +106,24 @@ export async function uploadFile(path, blob, bucket = BUCKET_EVIDENCIAS) {
 export async function getStockMovimientos(stockIds, limite = 10, desde = 0) {
   return rpc("get_stock_movimientos", { p_stock_ids: stockIds, p_limite: limite, p_desde: desde });
 }
+
+/* ---------- Notificaciones push (ver db/patch_push_notificaciones.sql) ---------- */
+export const pushRegistrar = (usuarioId, clave, sub, userAgent = "") =>
+  rpc("push_registrar", {
+    p_usuario_id: usuarioId, p_clave: clave, p_endpoint: sub.endpoint,
+    p_p256dh: sub.keys.p256dh, p_auth: sub.keys.auth, p_user_agent: userAgent,
+  });
+export const pushEstado = (usuarioId, clave, endpoint) =>
+  rpc("push_estado", { p_usuario_id: usuarioId, p_clave: clave, p_endpoint: endpoint });
+export const pushBorrar = (usuarioId, clave, endpoint) =>
+  rpc("push_borrar", { p_usuario_id: usuarioId, p_clave: clave, p_endpoint: endpoint });
+
+/** Envía una notificación de prueba solo al propio usuario (Edge Function notificar-solicitud). */
+export async function pushPrueba(usuarioId, clave) {
+  const base = SUPABASE_URL || BASE.replace(/\/rest\/v1$/, "");
+  const res = await fetch(`${base}/functions/v1/notificar-solicitud`, {
+    method: "POST", headers: headers(), body: JSON.stringify({ prueba: true, usuarioId, clave }),
+  });
+  if (!res.ok) throw new Error(`prueba push: ${res.status}`);
+  return res.json();
+}

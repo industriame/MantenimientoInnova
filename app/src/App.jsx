@@ -11,6 +11,7 @@ import logoISE from "./assets/Logo_ISE.png";       // tu logo (IndustriaMe / ISE
 import logoCliente from "./assets/innova.png";     // logo del cliente (Innova Schools)
 import { jsPDF } from "jspdf";
 import html2canvas from "html2canvas";
+import ActivarPush from "./ActivarPush.jsx";
 import { hasAppData, loadAppState, saveAppState, saveAppStateV2, uploadFile, getStockMovimientos } from "./api/db.js";
 import {
   QrCode, Wrench, ClipboardList, BarChart3, Plus, X, ChevronRight, ChevronDown,
@@ -1342,6 +1343,8 @@ function diffPorId(anterior, actual) {
    o el reinicio. Es lo ÚNICO que se borra de la base: si algo falta en la
    pantalla por cualquier otra razón, se ignora. Se vacía cuando el borrado
    queda confirmado en la base; si el guardado falla, se reintenta. */
+/* Enlace de un aviso push: /?sol=<id>. Tras iniciar sesión, supervisor y técnico caen en Actividades con esa solicitud abierta. */
+let SOL_DE_AVISO = (() => { try { return new URLSearchParams(window.location.search).get("sol") || ""; } catch { return ""; } })();
 const BORRADOS = { ordenes: new Set(), solicitudes: new Set(), servicios: new Set() };
 const marcarBorrado = (coleccion, ids) => {
   [].concat(ids).filter(Boolean).forEach((id) => BORRADOS[coleccion].add(id));
@@ -2428,6 +2431,7 @@ function AppHeader({ user, onLogout, sedesTexto, ultimaSync }) {
       </div>
       <img src={logoCliente} alt="Innova Schools" className="hidden sm:block h-9 w-auto object-contain shrink-0" />
       <SyncBadge ultimaSync={ultimaSync} />
+      {(user.rol === "admin" || user.rol === "tecnico") && <ActivarPush user={user} />}
       <BotonNotificaciones />
       <button onClick={onLogout} className="w-8 h-8 rounded-md border flex items-center justify-center shrink-0" style={bLine} title="Cerrar sesión">
         <LogOut size={14} color={COLORS.charcoal} />
@@ -6785,7 +6789,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
 /* Hallazgo de inspección: el técnico levanta un correctivo en sus sedes. */
 function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) {
   const acciones = useAcciones(data, persist, user);
-  const [tab, setTab] = useState("dashboard");
+  const [tab, setTab] = useState(SOL_DE_AVISO ? "mias" : "dashboard");
   const [mes, setMes] = useState(mesKey(fmtDate(new Date())));
   // Al tocar una notificación de solicitud nueva, se salta a Programación
   const destinoNotif = React.useContext(NotifCtx)?.destino;
@@ -9110,7 +9114,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const [orden, setOrden] = useState({ col: "estado", asc: true });
 
   // Ventanas y acciones
-  const [abrir, setAbrir] = useState(null);         // { id, tipo } de una orden
+  const [abrir, setAbrir] = useState(() => {      // { id, tipo } de una orden; o la solicitud de un aviso push
+    if (!SOL_DE_AVISO || esCliente || !(data.solicitudes || []).some((x) => x.id === SOL_DE_AVISO)) return null;
+    const id = SOL_DE_AVISO;
+    SOL_DE_AVISO = "";
+    try { window.history.replaceState(null, "", window.location.pathname); } catch { /* sin historial */ }
+    return { id, tipo: "correctivo" };
+  });
   const [verSol, setVerSol] = useState(null);       // cliente: id de su solicitud
   const [califPrevia, setCalifPrevia] = useState(0); // estrellas tocadas en la tabla: la orden se abre para escribir el comentario y guardar
   const [programar, setProgramar] = useState(null);   // id de un correctivo sin programar
@@ -13524,7 +13534,7 @@ function SedeMonitoreo({ bloque, mesesAbiertos, onToggleMes, abierta, onToggle }
    ========================================================================= */
 
 function VistaAdmin({ data, persist, persistYa, user, onLogout, ultimaSync }) {
-  const [tab, setTab] = useState("dashboard");
+  const [tab, setTab] = useState(SOL_DE_AVISO ? "actividades" : "dashboard");
   const [mes, setMes] = useState(mesKey(fmtDate(new Date())));
   // Al tocar una notificación de solicitud nueva, se salta a Programación
   const destinoNotif = React.useContext(NotifCtx)?.destino;
