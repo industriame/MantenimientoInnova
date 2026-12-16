@@ -17,7 +17,7 @@ Avisa a los **técnicos de la sede** y a **todos los supervisores** (`rol = admi
    `supabase secrets set VAPID_PUBLIC_KEY=<pública> VAPID_PRIVATE_KEY=<privada> VAPID_SUBJECT=mailto:<tu correo> --project-ref odpgmxxtwvioyhgvecjz`
 3. **Desplegar la función:** `supabase functions deploy notificar-solicitud --project-ref odpgmxxtwvioyhgvecjz` (el `config.toml` ya desactiva la verificación de JWT: la función se autentica con un secreto propio).
 4. **Base de datos y función:** ya están aplicadas en producción (migración `push_notificaciones` y función `notificar-solicitud` desplegada). Para repetirlo en otro proyecto: `db/patch_push_notificaciones.sql` en el SQL Editor + `supabase functions deploy`. Solo agrega objetos nuevos; no modifica ni borra datos existentes.
-5. **Llave pública en el frontend:** variable `VITE_VAPID_PUBLIC_KEY=<pública>` en el build de Hostinger y vuelve a desplegar. Sin ella el botón no aparece.
+5. **Llave pública en el frontend:** ya está en `app/.env.production` (`VITE_VAPID_PUBLIC_KEY`); es pública por diseño. Si cambias las llaves, actualiza ese archivo y los secretos. Sin ella el botón no aparece.
 
 ## Pruebas
 **Prueba a uno mismo (sin crear solicitud):** inicia sesión como técnico o supervisor → botón "Activar notificaciones" → "Enviar prueba".
