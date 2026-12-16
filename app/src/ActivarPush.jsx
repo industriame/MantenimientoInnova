@@ -20,6 +20,14 @@ const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const esStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
 const hayPush = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
+// ¿La suscripción del dispositivo se creó con la llave VAPID actual? Si se cambiaron las llaves, la vieja ya no sirve.
+const mismaLlave = (sub) => {
+  const guardada = sub?.options?.applicationServerKey;
+  if (!guardada) return true;   // el navegador no la expone: se da por buena
+  const a = new Uint8Array(guardada), b = aUint8(VAPID);
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+};
+
 async function registro() {
   await navigator.serviceWorker.register("/sw.js");
   return navigator.serviceWorker.ready;
@@ -38,7 +46,7 @@ export default function ActivarPush({ user }) {
     try {
       const reg = await navigator.serviceWorker.getRegistration("/sw.js");
       const sub = reg && (await reg.pushManager.getSubscription());
-      if (sub && Notification.permission === "granted" && (await pushEstado(user.id, user.clave, sub.endpoint))) return "activo";
+      if (sub && Notification.permission === "granted" && mismaLlave(sub) && (await pushEstado(user.id, user.clave, sub.endpoint))) return "activo";
     } catch (e) { console.error("No se pudo comprobar la suscripción", e); }
     return "inactivo";
   }, [user.id, user.clave]);
@@ -64,8 +72,9 @@ export default function ActivarPush({ user }) {
       const permiso = await Notification.requestPermission();   // dentro del toque del botón
       if (permiso !== "granted") { setEstado(permiso === "denied" ? "denegado" : "inactivo"); return; }
       const reg = await registro();
-      const sub = (await reg.pushManager.getSubscription())
-        || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: aUint8(VAPID) }));
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && !mismaLlave(sub)) { await sub.unsubscribe(); sub = null; }   // llave cambiada: se vuelve a suscribir
+      sub = sub || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: aUint8(VAPID) }));
       await pushRegistrar(user.id, user.clave, sub.toJSON(), navigator.userAgent);
       setEstado("activo");
       setMensaje("Listo: te avisaremos cuando llegue una solicitud nueva.");

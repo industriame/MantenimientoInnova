@@ -52,7 +52,8 @@ async function enviar(suscripciones: Suscripcion[], payload: Record<string, unkn
       return { endpoint: s.endpoint, ok: true };
     } catch (e) {
       const status = (e as { statusCode?: number }).statusCode;
-      if (status === 404 || status === 410) {
+      // 404/410: el dispositivo ya no existe. 401/403: la suscripción se creó con otra llave VAPID (se vuelve a crear al activar)
+      if (status === 404 || status === 410 || status === 401 || status === 403) {
         await supabase.rpc("push_borrar_endpoint", { p_endpoint: s.endpoint });
       } else {
         console.error("Falló un envío push", status, (e as Error).message);
@@ -63,7 +64,7 @@ async function enviar(suscripciones: Suscripcion[], payload: Record<string, unkn
   const hechos = resultados.map((r) => (r.status === "fulfilled" ? r.value : { endpoint: "", ok: false }));
   const buenos = hechos.filter((h) => h.ok).map((h) => h.endpoint);
   if (buenos.length) await supabase.rpc("push_marcar_usadas", { p_endpoints: buenos });
-  return { enviados: buenos.length, fallidos: hechos.length - buenos.length, eliminados: hechos.filter((h) => !h.ok && (h as { status?: number }).status && [404, 410].includes((h as { status: number }).status)).length };
+  return { enviados: buenos.length, fallidos: hechos.length - buenos.length, eliminados: hechos.filter((h) => !h.ok && (h as { status?: number }).status && [404, 410, 401, 403].includes((h as { status: number }).status)).length };
 }
 
 Deno.serve(async (req) => {
