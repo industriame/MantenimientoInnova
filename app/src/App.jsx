@@ -621,9 +621,13 @@ const mesCierre = (s) => (s.estado === "completada" ? mesKey(s.fechaCompletada |
 const abiertasAlCierre = (data, sedeIds, mes) => (data.solicitudes || []).filter((s) =>
   sedeIds.includes(s.sedeId) && s.fecha && mesKey(s.fecha) <= mes && !(mesCierre(s) && mesCierre(s) <= mes));
 
+/* Solicitudes que atiende infraestructura: no suman en los indicadores de tiempo
+   (MTBF, MTTR, MTTA). Lo consumido sí cuenta en costos y presupuesto. */
+const esInfra = (s) => s?.area === "infraestructura";
+
 function indicadoresMes(data, sedeIds, mes) {
   const enMes = (f) => mesKey(f) === mes;
-  const correctivos = (data.solicitudes || []).filter((s) => sedeIds.includes(s.sedeId) && enMes(s.fecha));
+  const correctivos = (data.solicitudes || []).filter((s) => !esInfra(s) && sedeIds.includes(s.sedeId) && enMes(s.fecha));
 
   // Días de exposición: si es el mes en curso, solo los días transcurridos
   const hoy = new Date();
@@ -639,7 +643,7 @@ function indicadoresMes(data, sedeIds, mes) {
      las solicitudes cerradas en el mes, aunque se hayan reportado antes: así
      el trabajo se refleja en el mes en que se hizo y los meses ya cerrados
      no cambian cuando se finaliza algo atrasado. */
-  const cerradasMes = (data.solicitudes || []).filter((s) => sedeIds.includes(s.sedeId) && mesCierre(s) === mes);
+  const cerradasMes = (data.solicitudes || []).filter((s) => !esInfra(s) && sedeIds.includes(s.sedeId) && mesCierre(s) === mes);
   const cerrados = cerradasMes.filter((s) => s.fechaCompletada && s.fecha);
   const diasDe = (s) => Math.max(0, horasEntre(s.fecha, s.hora, s.fechaCompletada, s.horaCompletada) / 24);
   const mttr = cerrados.length > 0
@@ -648,7 +652,7 @@ function indicadoresMes(data, sedeIds, mes) {
 
   /* MTTA en días: de la solicitud a que se inicia la orden. Cuenta en el mes en
      que se inició (como el MTTR, el trabajo se refleja cuando se hizo). */
-  const atendidas = (data.solicitudes || []).filter((s) => sedeIds.includes(s.sedeId)).map((s) => ({ s, t: tiemposOrden(s, "correctivo") }))
+  const atendidas = (data.solicitudes || []).filter((s) => !esInfra(s) && sedeIds.includes(s.sedeId)).map((s) => ({ s, t: tiemposOrden(s, "correctivo") }))
     .filter(({ t }) => t.mtta != null && t.atendidaEn != null && mesKey(fmtDate(new Date(t.atendidaEn))) === mes);
   const horasMtta = (xs) => (xs.length ? xs.reduce((a, x) => a + x.t.mtta, 0) / xs.length / 86400000 : null);
   const mtta = horasMtta(atendidas);
@@ -3461,6 +3465,7 @@ const ETIQUETAS_REGISTRO = {
   compra: { label: "Compra", color: "#3B6EA5" },
   consumo: { label: "Material usado", color: COLORS.verde },
   correccion: { label: "Corrección", color: COLORS.rojo },
+  infra: { label: "Infraestructura", color: "#7B5EA7" },
 };
 // "Requiere material" es el nombre anterior de Planificar (líneas ya guardadas)
 const etiquetaDe = (label) => Object.values(ETIQUETAS_REGISTRO).find((e) => e.label === label)
@@ -4761,6 +4766,7 @@ function FormReportarNovedad({
   const [criticidad, setCriticidad] = useState("");
   const [fotos, setFotos] = useState([]);
   const [solicitanteId, setSolicitanteId] = useState(user.id);
+  const [infra, setInfra] = useState(false);
   const [enviando, setEnviando] = useState(false);
 
   const sede = sedes.find((s) => s.id === sedeId);
@@ -4861,6 +4867,14 @@ function FormReportarNovedad({
 
       <FotosEvidencia fotos={fotos} onChange={setFotos} label="Fotos de la novedad (opcional)" carpeta="solicitudes" />
 
+      {/* El técnico la marca después de revisarla, desde la orden */}
+      {user.rol !== "tecnico" && (
+        <label className="flex items-start gap-2 text-xs cursor-pointer" style={cChar}>
+          <input type="checkbox" checked={infra} onChange={(e) => setInfra(e.target.checked)} className="mt-0.5" />
+          <span><b>Corresponde a infraestructura</b> (no a mantenimiento)</span>
+        </label>
+      )}
+
       {/* Se espera la confirmación de guardado antes de cerrar: antes el modal
           se cerraba de inmediato y, si el envío fallaba, la novedad se perdía
           sin que el usuario se enterara. */}
@@ -4868,7 +4882,7 @@ function FormReportarNovedad({
         onClick={async () => {
           setEnviando(true);
           try {
-            await onSubmit({ sedeId, faseId, activoId, descripcion, criticidad, fotos, solicitanteId });
+            await onSubmit({ sedeId, faseId, activoId, descripcion, criticidad, fotos, solicitanteId, area: infra ? "infraestructura" : "" });
             onClose();
           } finally {
             setEnviando(false);
@@ -5168,13 +5182,13 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
       id: uid("sol"),
       codigo: "",
       sedeId: sede.id, faseId: ubic.faseId, activoId: ubic.activoId,
-      descripcion: form.descripcion, criticidad: form.criticidad || "",
+      descripcion: form.descripcion, criticidad: form.criticidad || "", area: form.area || "",
       solicitanteId: form.solicitanteId || user.id, fecha: fmtDate(now), hora: fmtHora(now),
       estado: "pendiente",
       /* Se asigna de una vez el técnico de la sede para que la vea en "Mis
          actividades" desde que se reporta. Sigue sin fecha, así que
          permanece en "Sin Programar" hasta que se le agende. */
-      tecnicoId: tecnicosDeSede(data.usuarios, sede.id)[0]?.id || "",
+      tecnicoId: form.area ? "" : (tecnicosDeSede(data.usuarios, sede.id)[0]?.id || ""),
       fechaProgramada: "", fechaCompletada: "",
       observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
         ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
@@ -6130,6 +6144,79 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   );
 }
 
+/* Pasar una solicitud a infraestructura (o devolverla a mantenimiento).
+   Lo ya usado, comprado o ejecutado se queda y cuenta en costos; lo pendiente
+   por usar, por comprar o por ejecutar se cancela y sale de Pendientes de compra. */
+function BloqueInfra({ item, acciones, supervisor }) {
+  const [confirmar, setConfirmar] = useState(false);
+  const [trabajando, setTrabajando] = useState(false);
+  const enInfra = esInfra(item);
+  const pendMat = (item.necesidades || []).filter((n) => ["pendiente", "por_usar"].includes(n.estado) && !n.consumido && !n.noRequerido);
+  const pendSrv = lineasDe(item).filter((l) => !["ejecutado", "rechazada"].includes(l.estado));
+  const pasar = async () => {
+    setTrabajando(true);
+    const ahora = new Date();
+    const cancelaNec = (n) => (pendMat.some((p) => p.id === n.id)
+      ? { ...n, estado: "cancelado", noRequerido: true, fechaEstado: fmtDate(ahora), horaEstado: fmtHora(ahora), actualizadoPor: acciones.usuario?.id || "" } : n);
+    const resumen = [
+      pendMat.length ? `material cancelado: ${pendMat.map(textoNecesidad).join("; ")}` : "",
+      pendSrv.length ? `servicios cancelados: ${pendSrv.map((l) => `${l.tipo} (${l.detalle})`).join("; ")}` : "",
+    ].filter(Boolean).join(" · ");
+    await acciones.updateActividad(item, {
+      area: "infraestructura",
+      ...(pendSrv.length ? { serviciosReq: lineasDe(item).map((l) => (pendSrv.includes(l) ? { ...l, estado: "rechazada", motivoRechazo: "Pasada a infraestructura" } : l)) } : {}),
+    }, {
+      sinRegistro: true,
+      mapNecesidades: cancelaNec,
+      comentario: { texto: `Pasa a infraestructura${resumen ? ` · ${resumen}` : ""}`, etiqueta: "infra" },
+    });
+    setTrabajando(false); setConfirmar(false);
+  };
+  const devolver = async () => {
+    setTrabajando(true);
+    await acciones.updateActividad(item, { area: "" }, { sinRegistro: true, comentario: { texto: "Vuelve a mantenimiento", etiqueta: "infra" } });
+    setTrabajando(false); setConfirmar(false);
+  };
+  if (enInfra) {
+    return (
+      <div className="rounded-md p-2.5 flex items-center justify-between gap-2" style={{ background: "#7B5EA71A" }}>
+        <span className="text-[11px] min-w-0" style={{ color: "#7B5EA7" }}>
+          <b>Infraestructura</b> · no suma en los indicadores de tiempo
+        </span>
+        {supervisor && (
+          <button disabled={trabajando} onClick={devolver} className="shrink-0 text-[11px] font-semibold px-2 py-1 rounded-md border bg-white disabled:opacity-40"
+            style={{ borderColor: "#7B5EA7", color: "#7B5EA7" }}>Devolver a mantenimiento</button>
+        )}
+      </div>
+    );
+  }
+  if (item.tipo !== "correctivo" || item.estado === "completada") return null;
+  if (!confirmar) {
+    return (
+      <button onClick={() => setConfirmar(true)} className="w-full text-xs font-semibold py-2 rounded-md border bg-white"
+        style={{ borderColor: "#7B5EA7", color: "#7B5EA7" }}>
+        Pasar a infraestructura
+      </button>
+    );
+  }
+  return (
+    <div className="rounded-md p-2.5 space-y-1.5" style={{ background: "#7B5EA70D" }}>
+      <p className="text-[11px]" style={cChar}>
+        Deja de contar en MTBF, MTTR y MTTA. Lo ya usado queda en costos.
+        {(pendMat.length > 0 || pendSrv.length > 0) && " Se cancela lo pendiente:"}
+      </p>
+      {pendMat.length > 0 && <p className="text-[11px]" style={cSlate}>Material: {pendMat.map(textoNecesidad).join("; ")}</p>}
+      {pendSrv.length > 0 && <p className="text-[11px]" style={cSlate}>Servicios: {pendSrv.map((l) => `${l.tipo} (${l.detalle})`).join("; ")}</p>}
+      <div className="flex gap-1.5">
+        <button onClick={() => setConfirmar(false)} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold border bg-white" style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Cancelar</button>
+        <button disabled={trabajando} onClick={pasar} className="flex-1 py-1.5 rounded-md text-[11px] font-semibold text-white disabled:opacity-40" style={{ background: "#7B5EA7" }}>
+          {trabajando ? "Guardando…" : "Sí, pasar"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicial, permitirReasignar, onCompletada }) {
   const [open, setOpen] = useState(!!abiertoInicial);
   // El estado solo lo cambia a mano el supervisor (corrección); el técnico
@@ -6677,6 +6764,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           </Field>
           <RegistrarAvance item={item} data={data} acciones={acciones} stock={stockSede} supervisor={esSupervisor}
             onFinalizada={() => { if (onCompletada) onCompletada(); else setOpen(false); }} />
+          {esCorr && rol !== "cliente" && <BloqueInfra item={item} acciones={acciones} supervisor={esSupervisor} />}
           {esServ && (
             <div className="rounded-md p-2.5 flex items-center justify-between gap-2" style={{ background: COLORS.cream }}>
               <span className="text-xs min-w-0" style={cChar}>{item.proveedor || "Sin proveedor"}</span>
@@ -6874,7 +6962,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
       solicitanteId: form.solicitanteId || user.id, fecha: fmtDate(now), hora: fmtHora(now),
       // El técnico de la sede queda asignado desde el reporte; sin fecha aún
       estado: "pendiente",
-      tecnicoId: tecnicosDeSede(data.usuarios, form.sedeId)[0]?.id || "",
+      tecnicoId: form.area ? "" : (tecnicosDeSede(data.usuarios, form.sedeId)[0]?.id || ""),
       fechaProgramada: "", fechaCompletada: "",
       observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
         ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
@@ -8172,12 +8260,12 @@ function useReportarNovedad(data, persistYa, user) {
         const nueva = {
       id: uid("sol"), codigo: "",
       sedeId: form.sedeId, faseId: form.faseId, activoId: form.activoId,
-      descripcion: form.descripcion, criticidad: form.criticidad || "",
+      descripcion: form.descripcion, criticidad: form.criticidad || "", area: form.area || "",
       solicitanteId: form.solicitanteId || user.id,
       fecha: fmtDate(now), hora: fmtHora(now),
       // El técnico de la sede queda asignado desde el reporte; sin fecha aún
       estado: "pendiente",
-      tecnicoId: tecnicosDeSede(data.usuarios, form.sedeId)[0]?.id || "",
+      tecnicoId: form.area ? "" : (tecnicosDeSede(data.usuarios, form.sedeId)[0]?.id || ""),
       fechaProgramada: "", fechaCompletada: "",
       observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
         ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
@@ -9104,6 +9192,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   // Tarjetas (multiselección: sin ninguna elegida se ve todo) y rango de fechas
   const [sedesSel, setSedesSel] = useState([]);
   const [tiposSel, setTiposSel] = useState([]);
+  const [soloInfra, setSoloInfra] = useState(false);          // tarjeta Infraestructura: solo lo que atiende infraestructura
   const [soloServicio, setSoloServicio] = useState(false);   // tarjeta Servicio: solo órdenes que llevan servicios
   const [desde, setDesde] = useState(mesIni);
   const [hasta, setHasta] = useState(mesFin);
@@ -9161,6 +9250,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       fSol: s.fecha || "", fProg: s.fechaProgramada || "", estado: s.estado, motivoEspera: s.motivoEspera,
       valor: v.total + valorLineas(s), valorServ: valorLineas(s), desglose: v, cierre: s.cierre, lineas: lineasDe(s), origenCodigo: s.origenCodigo,
       calif: Number(s.calificacion) || 0, ...tiemposOrden(s, "correctivo"), minutos: minutosTrabajadosDe(s), tEst: minutosDe(s), raw: s,
+      // Infraestructura: no suma en MTTA/MTTR ni en los totales de tiempo (lo consumido sí cuenta en el valor)
+      ...(esInfra(s) ? { infra: true, mtta: null, mttr: null, atendidaEn: null } : {}),
     });
   });
   /* ---- Rango de fechas y tarjetas ---- */
@@ -9179,11 +9270,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const enFecha = filas.filter(pasaFecha);
   const pasaSedes = (r) => !sedesSel.length || sedesSel.includes(r.sedeId);
   const pasaTipos = (r) => !tiposSel.length || tiposSel.includes(r.tipo);
-  const pasaServ = (r) => !soloServicio || (r.lineas || []).length > 0;
+  const pasaServ = (r) => (!soloServicio || (r.lineas || []).length > 0) && (!soloInfra || r.infra);
   const resumen = (rows) => ({ n: rows.length, valor: rows.reduce((a, r) => a + r.valor, 0) });
   const porSede = (id) => resumen(enFecha.filter((r) => r.sedeId === id && pasaTipos(r) && pasaServ(r)));
   const porTipo = (id) => resumen(enFecha.filter((r) => r.tipo === id && pasaSedes(r) && pasaServ(r)));
   // Servicio es un adicional dentro de la orden: cuenta las órdenes que lo llevan y suma solo el valor de sus servicios
+  const conInfra = enFecha.filter((r) => r.infra && pasaSedes(r) && pasaTipos(r) && (!soloServicio || (r.lineas || []).length > 0));
+  const resumenInfra = { n: conInfra.length, valor: conInfra.reduce((a, r) => a + r.valor, 0) };
   const conServ = enFecha.filter((r) => pasaSedes(r) && pasaTipos(r) && (r.lineas || []).length > 0);
   const resumenServ = { n: conServ.length, valor: conServ.reduce((a, r) => a + (r.valorServ || 0), 0) };
   const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
@@ -9245,6 +9338,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       return orden.asc ? r : -r;
     });
   const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
+  const sinInfra = visibles.filter((r) => !r.infra);
   const mttaProm = promedioMs(visibles.map((r) => r.mtta));
   const mttrProm = promedioMs(visibles.map((r) => r.mttr));
   const pendCalif = visibles.filter((r) => califEstado(r) === "pend").length;
@@ -9268,6 +9362,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
         sedesSel.length ? sedesSel.map((id) => sedeNombre(data.sedes, id)).join(", ") : "Todas las sedes",
         tiposSel.length ? tiposSel.map((id) => TIPOS_ACTIVIDAD.find((t) => t.id === id)?.label).join(", ") : "Todos los tipos",
         soloServicio ? "Con servicio" : null,
+        soloInfra ? "Infraestructura" : null,
         desde || hasta ? `${desde ? fmtDMY(desde) : "…"} a ${hasta ? fmtDMY(hasta) : "…"}` : null,
       ].filter(Boolean).join(" · ");
       const html = construirReporteHTML(items, data, {
@@ -9426,6 +9521,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           })}
           {tarjeta({ clave: "servicio", activa: soloServicio, color: TIPO_SERVICIO_COLOR, titulo: "Servicio", n: resumenServ.n, valor: resumenServ.valor,
             onClick: () => setSoloServicio(!soloServicio) })}
+          {resumenInfra.n > 0 || soloInfra ? tarjeta({ clave: "infra", activa: soloInfra, color: "#7B5EA7", titulo: "Infraestructura", n: resumenInfra.n, valor: resumenInfra.valor,
+            onClick: () => setSoloInfra(!soloInfra) }) : null}
         </div>
         <div className={`${grupo} items-center`} style={bLine}>
           <div className="rounded-md px-2 py-1 border bg-white flex flex-col gap-0.5" style={{ borderColor: COLORS.line }}>
@@ -9510,6 +9607,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   <td className={`${td} font-bold break-words`} style={cChar}>
                     {r.codigo || <span style={cSlate}>—</span>}
                     {r.origenCodigo && <span className="block text-[7.2px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
+                    {r.infra && <span className="block text-[7.2px] font-semibold" style={{ color: "#7B5EA7" }}>Infraestructura</span>}
                   </td>
                   {mostrar("tipo") && (
                     <td className={td}>{mini(<TipoChip tipo={r.tipo} />)}</td>
@@ -9618,8 +9716,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                 </td>
                 {verValor && mostrar("valor") && <td className="px-1.5 py-1 text-right font-bold" style={cOrange}>{money(totalVisible)}</td>}
                 {mostrar("calif") && <td />}
-                {!esCliente && mostrar("tEst") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cSlate} title="Suma de lo filtrado">{fmtMin(visibles.reduce((a, r) => a + (r.tEst || 0), 0))}</td>}
-                {!esCliente && mostrar("tReal") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Suma de lo filtrado">{fmtMin(visibles.reduce((a, r) => a + (r.minutos || 0), 0))}</td>}
+                {!esCliente && mostrar("tEst") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cSlate} title="Suma de lo filtrado">{fmtMin(sinInfra.reduce((a, r) => a + (r.tEst || 0), 0))}</td>}
+                {!esCliente && mostrar("tReal") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Suma de lo filtrado">{fmtMin(sinInfra.reduce((a, r) => a + (r.minutos || 0), 0))}</td>}
                 {mostrar("mtta") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttaProm)}</td>}
                 {mostrar("mttr") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttrProm)}</td>}
                 <td />
@@ -11866,7 +11964,7 @@ function InventarioBodega({ data, persist, sedes, editable, user }) {
    Con conValores = false (técnico) no sale ninguna cifra de costo. */
 function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
   const cols = [
-    "Tipo", "Codigo", "Descripcion", "Sede", "Ubicacion", "Criticidad", "Estado",
+    "Tipo", "Codigo", "Descripcion", "Sede", "Ubicacion", "Criticidad", "Estado", "Area",
     "Fecha solicitud", "Fecha programada", "Fecha cierre", "Hora cierre", "Responsable", "Solicitante", "Servicios",
     ...(conValores ? ["Valor materiales USD", "Valor servicios USD", "Valor total USD"] : []),
     "Calificacion", "Comentario calificacion", "MTTA (h)", "MTTR (h)", "Tiempo trabajado (min)", "Observaciones", "Resolucion",
@@ -11882,7 +11980,7 @@ function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
     return [
       tipoMeta(r.tipo).label, r.codigo, r.titulo,
       sedeNombre(data.sedes, r.sedeId), r.ubicacion, r.criticidad ? (CRITICIDAD[r.criticidad]?.label || r.criticidad) : "",
-      ESTADOS[r.estado]?.label || r.estado,
+      ESTADOS[r.estado]?.label || r.estado, r.infra ? "Infraestructura" : "Mantenimiento",
       r.fSol || "", r.fProg || "", o.fechaCompletada || "", o.horaCompletada || "",
       r.tecnicoId ? usuarioNombre(data.usuarios, r.tecnicoId) : "",
       o.solicitanteId ? usuarioNombre(data.usuarios, o.solicitanteId) : "",
