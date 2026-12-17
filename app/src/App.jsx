@@ -3767,6 +3767,15 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
                   {Object.values(ETIQUETAS_REGISTRO).map((x) => <option key={x.label} value={x.label}>{x.label}</option>)}
                 </select>
               )}
+              {!e.anterior && editando.f && (
+                <div className="flex items-center gap-1.5 text-[10px]" style={cSlate}>
+                  Fecha y hora
+                  <input type="date" value={editando.f} onChange={(ev) => setEditando({ ...editando, f: ev.target.value })}
+                    className="border rounded-md px-1.5 py-1 text-[11px] bg-white" style={inputStyle} />
+                  <input type="time" value={editando.h} onChange={(ev) => setEditando({ ...editando, h: ev.target.value })}
+                    className="w-20 border rounded-md px-1.5 py-1 text-[11px] bg-white" style={inputStyle} />
+                </div>
+              )}
               <textarea autoFocus value={editando.texto} onChange={(ev) => setEditando({ ...editando, texto: ev.target.value })} rows={2}
                 className={`${inputCls} resize-none bg-white text-xs`} style={inputStyle} />
               {!e.anterior && (
@@ -3781,7 +3790,7 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
                 <button type="button" onClick={() => setEditando(null)} className="flex-1 py-1 rounded-md text-[11px] font-semibold border bg-white"
                   style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>Cancelar</button>
                 <button type="button" disabled={!editando.texto.trim()}
-                  onClick={() => guardar(todas.map((x, j) => (j === e.i ? { ...x, texto: editando.texto.trim(), etiqueta: editando.etiqueta, minutos: Math.max(0, Math.round(Number(editando.minutos) || 0)) } : x)))}
+                  onClick={() => guardar(todas.map((x, j) => (j === e.i ? { ...x, ...(editando.f && editando.h ? { fecha: `${editando.f.slice(8, 10)}/${editando.f.slice(5, 7)}/${editando.f.slice(0, 4)} ${editando.h}` } : {}), texto: editando.texto.trim(), etiqueta: editando.etiqueta, minutos: Math.max(0, Math.round(Number(editando.minutos) || 0)) } : x)))}
                   className="flex-1 py-1 rounded-md text-[11px] font-semibold text-white disabled:opacity-40" style={{ background: COLORS.charcoal }}>
                   Guardar corrección
                 </button>
@@ -3806,7 +3815,8 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
             ) : (
               <>
                 <button type="button" title="Corregir" className={icono}
-                  onClick={() => { setBorrando(null); setEditando({ i: e.i, texto: e.texto, etiqueta: e.etiqueta || "", minutos: e.minutos ? String(e.minutos) : "" }); }}>
+                  onClick={() => { setBorrando(null); setEditando({ i: e.i, texto: e.texto, etiqueta: e.etiqueta || "", minutos: e.minutos ? String(e.minutos) : "",
+                    ...(e.fecha ? { f: `${e.fecha.slice(6, 10)}-${e.fecha.slice(3, 5)}-${e.fecha.slice(0, 2)}`, h: e.fecha.slice(11) } : {}) }); }}>
                   <Pencil size={11} color={COLORS.slate} />
                 </button>
                 <button type="button" title="Borrar" className={icono} onClick={() => { setEditando(null); setBorrando(e.i); }}>
@@ -6352,6 +6362,15 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
         patch.solicitanteId = solicitanteId; patch.calificacion = Number(calif) || 0;
         patch.fecha = fecha; patch.hora = hora;
         patch.fechaProgramada = fProg;
+        /* Si se corrige la fecha de reporte, la línea "Solicitud creada" de la bitácora
+           se mueve a esa fecha para que la línea de tiempo coincida. */
+        if (fecha && hora && (fecha !== item.fecha || hora !== item.hora)) {
+          const nueva = `${fecha.slice(8, 10)}/${fecha.slice(5, 7)}/${fecha.slice(0, 4)} ${hora}`;
+          const ent = leerRegistro(item.observaciones);
+          if (ent.some((x) => !x.anterior && /^Solicitud creada/.test(x.texto))) {
+            patch.observaciones = textoRegistro(ent.map((x) => (!x.anterior && /^Solicitud creada/.test(x.texto) ? { ...x, fecha: nueva } : x)));
+          }
+        }
       }
       patch.fechaCompletada = fCompl;
       patch.horaCompletada = hCompl;
