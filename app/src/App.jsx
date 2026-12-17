@@ -1181,7 +1181,7 @@ function getPendientes(data) {
   });
 
   (data.solicitudes || []).forEach((s) => {
-    if (s.estado !== "pendiente") return;
+    if (s.estado !== "pendiente" || esInfra(s)) return;   // infraestructura no entra al ciclo de programación
     items.push({
       key: `sol|${s.id}`,
       tipo: "correctivo",
@@ -6317,7 +6317,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
     /* El técnico agenda sus pendientes desde Actividades: al guardar con
        fecha, la actividad pasa sola a Programada. El supervisor hace lo mismo
        dentro del modo corrección, que guarda la fecha por su propia vía. */
-    const agendaTecnico = !corrige && !permitirReasignar && !esServ && item.estado === "pendiente";
+    const agendaTecnico = !corrige && !permitirReasignar && !esServ && !esInfra(item) && item.estado === "pendiente";
 
     /* Red de seguridad: una actividad sin fecha programada no puede quedar
        en Programada / En proceso / En espera — sería un estado imposible que
@@ -6583,7 +6583,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
           {/* El técnico puede ponerle fecha a sus pendientes desde aquí; al
               guardar pasa a Programada. Es el mismo efecto que activarla en
               Programación, sin tener que salir de la actividad. */}
-          {!permitirReasignar && !esServ && item.estado === "pendiente" && (
+          {!permitirReasignar && !esServ && !esInfra(item) && item.estado === "pendiente" && (
             <Field label="Fecha programada" hint="Al guardar con fecha, la actividad pasa a Programada.">
               <input type="date" value={fProg} onChange={(e) => setFProg(e.target.value)}
                 className="w-full border rounded-md px-2 py-2 text-sm" style={inputStyle} />
@@ -7884,7 +7884,7 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, verVa
   const agenda = useMemo(() => {
     const enAlcance = (x) => sedeIds.includes(x.sedeId);
     const pre = data.ordenes.filter(enAlcance).map((o) => ({ ...o, tipo: "preventivo" }));
-    const cor = data.solicitudes.filter((s) => s.fechaProgramada && enAlcance(s)).map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion }));
+    const cor = data.solicitudes.filter((s) => s.fechaProgramada && enAlcance(s) && !esInfra(s)).map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion }));
     // Los servicios externos se agendan por su fecha programada
     const srv = (data.servicios || []).filter((x) => x.fecha && enAlcance(x)).map((x) => ({
       ...x, tipo: "servicio", tarea: tituloServicio(x), fechaProgramada: x.fecha, tecnicoId: "",
@@ -9600,7 +9600,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               <tr><td colSpan={nCols} className="px-2 py-4 text-center" style={cSlate}>Nada coincide con las tarjetas y los filtros.</td></tr>
             )}
             {visibles.map((r) => {
-              const sinProgramar = r.tipo === "correctivo" && r.estado === "pendiente";
+              const sinProgramar = r.tipo === "correctivo" && r.estado === "pendiente" && !r.infra;
               const ce = califEstado(r);
               return (
                 <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
