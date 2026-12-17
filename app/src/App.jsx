@@ -9269,8 +9269,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       fSol: s.fecha || "", fProg: s.fechaProgramada || "", estado: s.estado, motivoEspera: s.motivoEspera,
       valor: v.total + valorLineas(s), valorServ: valorLineas(s), desglose: v, cierre: s.cierre, lineas: lineasDe(s), origenCodigo: s.origenCodigo,
       calif: Number(s.calificacion) || 0, ...tiemposOrden(s, "correctivo"), minutos: minutosTrabajadosDe(s), tEst: minutosDe(s), raw: s,
-      // Infraestructura: no suma en MTTA/MTTR ni en los totales de tiempo (lo consumido sí cuenta en el valor)
-      ...(esInfra(s) ? { infra: true, mtta: null, mttr: null, atendidaEn: null } : {}),
+      // Infraestructura: muestra su MTTA/MTTR en la fila, pero no entra en los promedios de mantenimiento ni en el Dashboard
+      ...(esInfra(s) ? { infra: true } : {}),
     });
   });
   /* ---- Rango de fechas y tarjetas ---- */
@@ -9358,8 +9358,12 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     });
   const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
   const sinInfra = visibles.filter((r) => !r.infra);
-  const mttaProm = promedioMs(visibles.map((r) => r.mtta));
-  const mttrProm = promedioMs(visibles.map((r) => r.mttr));
+  // Los promedios de mantenimiento no incluyen infraestructura; esta se muestra aparte
+  const soloInfraVis = visibles.filter((r) => r.infra);
+  const mttaProm = promedioMs(sinInfra.map((r) => r.mtta));
+  const mttrProm = promedioMs(sinInfra.map((r) => r.mttr));
+  const mttaInfra = promedioMs(soloInfraVis.map((r) => r.mtta));
+  const mttrInfra = promedioMs(soloInfraVis.map((r) => r.mttr));
   const pendCalif = visibles.filter((r) => califEstado(r) === "pend").length;
 
   const descargar = (blob, nombre) => {
@@ -9737,8 +9741,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                 {mostrar("calif") && <td />}
                 {!esCliente && mostrar("tEst") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cSlate} title="Suma de lo filtrado">{fmtMin(sinInfra.reduce((a, r) => a + (r.tEst || 0), 0))}</td>}
                 {!esCliente && mostrar("tReal") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Suma de lo filtrado">{fmtMin(sinInfra.reduce((a, r) => a + (r.minutos || 0), 0))}</td>}
-                {mostrar("mtta") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttaProm)}</td>}
-                {mostrar("mttr") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado">prom. {fmtTiempo(mttrProm)}</td>}
+                {mostrar("mtta") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado, sin infraestructura">prom. {fmtTiempo(mttaProm)}{soloInfraVis.length > 0 && <span className="block" style={{ color: "#7B5EA7" }}>infra {fmtTiempo(mttaInfra)}</span>}</td>}
+                {mostrar("mttr") && <td className="px-1.5 py-1 text-[8px] font-semibold whitespace-nowrap" style={cChar} title="Promedio de lo filtrado, sin infraestructura">prom. {fmtTiempo(mttrProm)}{soloInfraVis.length > 0 && <span className="block" style={{ color: "#7B5EA7" }}>infra {fmtTiempo(mttrInfra)}</span>}</td>}
                 <td />
               </tr>
             </tfoot>
