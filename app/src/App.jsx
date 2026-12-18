@@ -3832,14 +3832,58 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
 }
 
 /* Registro en los PDF: en orden cronológico, una línea por anotación. */
-const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:7.8pt;margin-top:2px}
-.reg td{padding:2.5px 4px;border-bottom:1px solid #EFEDE8;vertical-align:top}
-.reg .reg-f{width:24%;color:#8D939B;font-size:7pt;white-space:nowrap}`;
+/* Secciones que se pueden elegir al descargar PDF o Excel */
+const SECCIONES_TODAS = { bitacora: true, materiales: true, checklist: true, fotos: true };
+const SECCIONES_REPORTE = [
+  { id: "bitacora", label: "Bitácora de trabajos", pdf: true, csv: true },
+  { id: "materiales", label: "Materiales y servicios", pdf: true, csv: true },
+  { id: "checklist", label: "Checklist / procedimiento", pdf: true, csv: true },
+  { id: "fotos", label: "Fotos", pdf: true, csv: false },
+];
+/* Elige qué incluir al descargar. Lo elegido se recuerda en este navegador. */
+function ModalDescarga({ formato, titulo, onConfirm, onClose, contar }) {
+  const llave = `descarga-secciones:${formato}`;
+  const [sel, setSel] = useState(() => {
+    try { return { ...SECCIONES_TODAS, omitirVacias: false, ...(JSON.parse(localStorage.getItem(llave) || "null") || {}) }; } catch { return { ...SECCIONES_TODAS, omitirVacias: false }; }
+  });
+  const opciones = SECCIONES_REPORTE.filter((x) => x[formato]);
+  const marcar = (id) => setSel((p) => ({ ...p, [id]: !p[id] }));
+  const confirmar = () => {
+    try { localStorage.setItem(llave, JSON.stringify(sel)); } catch { /* sin almacenamiento: no se recuerda */ }
+    onConfirm(sel);
+  };
+  return (
+    <Modal title={titulo} onClose={onClose}>
+      <div className="space-y-3 text-left">
+        <p className="text-xs" style={cSlate}>Elige qué incluir ({contar} actividad{contar === 1 ? "" : "es"}).</p>
+        <div className="space-y-1.5">
+          {opciones.map((x) => (
+            <label key={x.id} className="flex items-center gap-2 text-sm cursor-pointer" style={cChar}>
+              <input type="checkbox" checked={!!sel[x.id]} onChange={() => marcar(x.id)} /> {x.label}
+            </label>
+          ))}
+        </div>
+        <label className="flex items-start gap-2 text-xs cursor-pointer border-t pt-2" style={{ ...cChar, borderColor: COLORS.line }}>
+          <input type="checkbox" className="mt-0.5" checked={!!sel.omitirVacias} onChange={() => marcar("omitirVacias")} />
+          <span>Omitir lo que no tenga contenido (sin bitácora, sin materiales o sin checklist no se muestra)</span>
+        </label>
+        <button type="button" onClick={confirmar} className="w-full py-2.5 rounded-md font-semibold text-sm text-white flex items-center justify-center gap-2"
+          style={{ background: COLORS.orange }}>
+          <Download size={14} /> Descargar
+        </button>
+      </div>
+    </Modal>
+  );
+}
+const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:6.6pt;line-height:1.3;margin-top:0}
+.reg tr{background:none!important}
+.reg td{padding:1px 3px;border-bottom:1px solid #EFEDE8;vertical-align:top}
+.reg .reg-f{width:1%;color:#8D939B;font-size:6.2pt;white-space:nowrap}`;
 function registroHTML(texto, esc, sinTiempo = false) {
   const entradas = leerRegistro(texto).map((e, i) => ({ ...e, i }))
     .sort((a, b) => (claveRegistro(a) < claveRegistro(b) ? -1 : claveRegistro(a) > claveRegistro(b) ? 1 : a.i - b.i));
   if (!entradas.length) return "";
-  return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(e.fecha)}<br>${esc(e.autor)}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${e.minutos > 0 && !sinTiempo ? `⏱ ${fmtMin(e.minutos)} · ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
+  return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(`${e.fecha.slice(0, 6)}${e.fecha.slice(8)}`)} · ${esc(String(e.autor).split(" ")[0])}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${e.minutos > 0 && !sinTiempo ? `⏱ ${fmtMin(e.minutos)} · ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 }
 
 /* Lista de materiales que hacen falta: del kardex (aunque no haya
@@ -9374,7 +9418,8 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     URL.revokeObjectURL(url);
   };
   /* ---- PDF de lo filtrado: primero la tabla con valores y total; luego cada orden con sus fotos ---- */
-  const descargarPDF = async () => {
+  const [descarga, setDescarga] = useState(null);   // "pdf" | "csv": diálogo para elegir secciones
+  const descargarPDF = async (opc = {}) => {
     const reales = visibles.filter((r) => r.raw);
     if (!reales.length || pdf) return;
     setPdf("Preparando…");
@@ -9390,7 +9435,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       ].filter(Boolean).join(" · ");
       const html = construirReporteHTML(items, data, {
         titulo: "Actividades", subtitulo: filtros, emitido: `${fmtDate(new Date())} ${fmtHora(new Date())}`,
-      }, { valorDe: (a) => valores.get(a.id) || 0, sinValores: !verValor, sinTiempo: esCliente });
+      }, { valorDe: (a) => valores.get(a.id) || 0, sinValores: !verValor, sinTiempo: esCliente, secciones: { ...SECCIONES_TODAS, ...opc }, omitirVacias: !!opc.omitirVacias });
       descargar(await generarPDF(html, { onProgreso: setPdf }), `actividades-${fmtDate(new Date())}.pdf`);
     } catch (e) { console.error("[pdf]", e); } finally { setPdf(""); }
   };
@@ -9500,17 +9545,27 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {esCliente ? "Tus solicitudes en una sola tabla. " : "Preventivos y correctivos en una sola tabla; el servicio es un adicional dentro de la orden. "}
           Elige tarjetas para acotar por sede, tipo y fechas, y filtra desde cada encabezado.
         </p>
-        <button type="button" onClick={descargarPDF} disabled={!visibles.some((r) => r.raw) || !!pdf}
+        <button type="button" onClick={() => setDescarga("pdf")} disabled={!visibles.some((r) => r.raw) || !!pdf}
           className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
           style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
           <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
         </button>
-        <button type="button" onClick={() => exportarActividadesCSV(visibles.filter((r) => r.raw), data, { conValores: verValor })}
+        <button type="button" onClick={() => setDescarga("csv")}
           disabled={!visibles.some((r) => r.raw)}
           className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
           style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
           <FileText size={13} /> Excel (CSV)
         </button>
+        {descarga && (
+          <ModalDescarga formato={descarga} contar={visibles.filter((r) => r.raw).length}
+            titulo={descarga === "pdf" ? "Descargar PDF" : "Descargar Excel (CSV)"}
+            onClose={() => setDescarga(null)}
+            onConfirm={(opc) => {
+              const f = descarga; setDescarga(null);
+              if (f === "pdf") descargarPDF(opc);
+              else exportarActividadesCSV(visibles.filter((r) => r.raw), data, { conValores: verValor, secciones: opc, omitirVacias: !!opc.omitirVacias });
+            }} />
+        )}
         {(esAdmin || onReportar) && (
           <button type="button" onClick={() => (onReportar ? onReportar() : novedad.setNuevo(true))}
             className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white"
@@ -11985,36 +12040,62 @@ function InventarioBodega({ data, persist, sedes, editable, user }) {
 
 /* Exporta a CSV lo que muestra la tabla (ya filtrado): una fila por orden.
    Con conValores = false (técnico) no sale ninguna cifra de costo. */
-function exportarActividadesCSV(filas, data, { conValores = true } = {}) {
-  const cols = [
-    "Tipo", "Codigo", "Descripcion", "Sede", "Ubicacion", "Criticidad", "Estado", "Area",
-    "Fecha solicitud", "Fecha programada", "Fecha cierre", "Hora cierre", "Responsable", "Solicitante", "Servicios",
-    ...(conValores ? ["Valor materiales USD", "Valor servicios USD", "Valor total USD"] : []),
-    "Calificacion", "Comentario calificacion", "MTTA (h)", "MTTR (h)", "Tiempo trabajado (min)", "Observaciones", "Resolucion",
-  ];
+function exportarActividadesCSV(filas, data, { conValores = true, secciones = SECCIONES_TODAS, omitirVacias = false } = {}) {
+  const horas = (ms) => (ms == null ? "" : (ms / 3600000).toFixed(2));
+  // Cantidades siempre; el precio solo si el usuario puede ver costos
+  const textoMateriales = (o) => [
+    ...(o.consumos || []).map((c) => `${c.nombre} x ${c.cantidad} ${c.unidad || "u"}${conValores ? ` = ${(c.cantidad * c.costoUnitario).toFixed(2)}` : ""}`),
+    ...(o.necesidades || []).filter((n) => !n.consumido && !n.noRequerido && !["cancelado", "usado"].includes(n.estado))
+      .map((n) => `${n.nombre} x ${n.cantidad} ${n.unidad || "u"} (${ESTADOS_NECESIDAD[n.estado]?.label || n.estado})`),
+    ...(o.materiales || []).map((m) => `${m.nombre} x ${m.cantidad} ${m.unidad || "u"}`),
+  ].join(" | ");
+  const textoChecklist = (o) => (o.checklist || []).filter((p) => p.tipo !== "texto")
+    .map((p) => `${p.texto || p.label || ""}: ${p.tipo === "check" ? (p.valor ? "si" : "no") : (p.valor ?? "")}`).join(" | ");
+  const textoServicios = (r) => (r.lineas || []).map((l) => `${l.tipo}: ${l.detalle} x ${l.cantidad} ${l.unidad}${conValores && l.costo != null ? ` = ${totalLinea(l).toFixed(2)}` : ""}`).join(" | ");
+  // opc: columna opcional que depende de una sección elegida
+  const columnas = [
+    { t: "Tipo", v: (r) => tipoMeta(r.tipo).label },
+    { t: "Codigo", v: (r) => r.codigo },
+    { t: "Descripcion", v: (r) => r.titulo },
+    { t: "Sede", v: (r) => sedeNombre(data.sedes, r.sedeId) },
+    { t: "Ubicacion", v: (r) => r.ubicacion },
+    { t: "Criticidad", v: (r) => (r.criticidad ? (CRITICIDAD[r.criticidad]?.label || r.criticidad) : "") },
+    { t: "Estado", v: (r) => ESTADOS[r.estado]?.label || r.estado },
+    { t: "Area", v: (r) => (r.infra ? "Infraestructura" : "Mantenimiento") },
+    { t: "Fecha solicitud", v: (r) => r.fSol || "" },
+    { t: "Fecha programada", v: (r) => r.fProg || "" },
+    { t: "Fecha cierre", v: (r) => r.raw?.fechaCompletada || "" },
+    { t: "Hora cierre", v: (r) => r.raw?.horaCompletada || "" },
+    { t: "Responsable", v: (r) => (r.tecnicoId ? usuarioNombre(data.usuarios, r.tecnicoId) : "") },
+    { t: "Solicitante", v: (r) => (r.raw?.solicitanteId ? usuarioNombre(data.usuarios, r.raw.solicitanteId) : "") },
+    { t: "Materiales", sec: "materiales", opc: true, v: (r) => textoMateriales(r.raw || {}) },
+    { t: "Servicios", sec: "materiales", opc: true, v: textoServicios },
+    ...(conValores ? [
+      { t: "Valor materiales USD", sec: "materiales", v: (r) => (r.desglose?.total || 0).toFixed(2) },
+      { t: "Valor servicios USD", sec: "materiales", v: (r) => (r.valorServ || 0).toFixed(2) },
+      { t: "Valor total USD", v: (r) => (r.valor || 0).toFixed(2) },
+    ] : []),
+    { t: "Checklist", sec: "checklist", opc: true, v: (r) => textoChecklist(r.raw || {}) },
+    { t: "Calificacion", v: (r) => r.calif || "" },
+    { t: "Comentario calificacion", v: (r) => r.raw?.comentarioCalif || "" },
+    { t: "MTTA (h)", v: (r) => horas(r.mtta) },
+    { t: "MTTR (h)", v: (r) => horas(r.mttr) },
+    { t: "Tiempo trabajado (min)", v: (r) => r.minutos || "" },
+    { t: "Observaciones", sec: "bitacora", opc: true, v: (r) => r.raw?.observaciones || "" },
+    { t: "Resolucion", sec: "bitacora", opc: true, v: (r) => resolucionDe(r.raw || {}) },
+  ].filter((c) => !c.sec || secciones[c.sec]);
   const esc = (v) => {
     const t = String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
     return /[",;]/.test(t) ? `"${t}"` : t;
   };
-  const horas = (ms) => (ms == null ? "" : (ms / 3600000).toFixed(2));
-  const filasCsv = filas.map((r) => {
-    const o = r.raw || {};
-    const servicios = (r.lineas || []).map((l) => `${l.tipo}: ${l.detalle} x ${l.cantidad} ${l.unidad}${conValores && l.costo != null ? ` = ${totalLinea(l).toFixed(2)}` : ""}`).join(" | ");
-    return [
-      tipoMeta(r.tipo).label, r.codigo, r.titulo,
-      sedeNombre(data.sedes, r.sedeId), r.ubicacion, r.criticidad ? (CRITICIDAD[r.criticidad]?.label || r.criticidad) : "",
-      ESTADOS[r.estado]?.label || r.estado, r.infra ? "Infraestructura" : "Mantenimiento",
-      r.fSol || "", r.fProg || "", o.fechaCompletada || "", o.horaCompletada || "",
-      r.tecnicoId ? usuarioNombre(data.usuarios, r.tecnicoId) : "",
-      o.solicitanteId ? usuarioNombre(data.usuarios, o.solicitanteId) : "",
-      servicios,
-      ...(conValores ? [(r.desglose?.total || 0).toFixed(2), (r.valorServ || 0).toFixed(2), (r.valor || 0).toFixed(2)] : []),
-      r.calif || "", o.comentarioCalif || "", horas(r.mtta), horas(r.mttr), r.minutos || "", o.observaciones || "", resolucionDe(o),
-    ].map(esc).join(",");
-  });
+  const valores = filas.map((r) => columnas.map((c) => c.v(r)));
+  // Sin contenido en ninguna fila: la columna opcional se quita
+  const cols = columnas.map((c, k) => (!(omitirVacias && c.opc && valores.every((fila) => !String(fila[k] ?? "").trim()))));
+  const cab = columnas.filter((_, k) => cols[k]).map((c) => esc(c.t)).join(",");
+  const filasCsv = valores.map((fila) => fila.filter((_, k) => cols[k]).map(esc).join(","));
 
   // BOM para que Excel respete tildes
-  const csv = "\uFEFF" + [cols.join(","), ...filasCsv].join("\r\n");
+  const csv = "\uFEFF" + [cab, ...filasCsv].join("\r\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
   const a = document.createElement("a");
   a.href = url;
@@ -12951,7 +13032,7 @@ const FOTOS_CSS = `.fotos{display:grid;gap:6px}
 .fotos img{display:block;max-width:100%;width:auto;height:auto}
 .fotos figcaption{font-size:6.8pt;color:#8D939B;margin-top:2px;text-align:center}`;
 
-function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, sinTiempo = false } = {}) {
+function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, sinTiempo = false, secciones = SECCIONES_TODAS, omitirVacias = false } = {}) {
   // Valor de cada orden: por defecto lo consumido; la tabla de Actividades pasa el valor total.
   // sinValores (técnico): ninguna cifra de costo
   const costoActividad = sinValores ? () => 0 : (valorDe || costoActividadBase);
@@ -12999,10 +13080,14 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, 
     const color = tipoMeta(a.tipo).color;
     const colorEstado = ESTADOS[a.estado]?.color || "#8D939B";
     const registro = registroHTML(a.observaciones, esc, sinTiempo);
+    // Una sección vacía se omite si así se pidió; el resto sale con su aviso de "sin ..."
+    const verProc = secciones.checklist && (!omitirVacias || (a.checklist || []).length > 0);
+    const verBit = secciones.bitacora && (!omitirVacias || !!registro);
+    const verMat = secciones.materiales && (!omitirVacias || mat.length > 0);
     const izquierda = esPrev
       ? `<div class="box"><div class="plan"><b>${esc(a.tarea)}</b>${a.frecuencia ? `<span>Frecuencia: ${esc(a.frecuencia)}</span>` : ""}</div>
            ${a.categoria ? `<p class="mut">${esc(a.categoria)}</p>` : ""}
-           ${(a.checklist || []).length ? checklistHTML(a.checklist) : '<p class="vacio">Sin procedimiento</p>'}</div>`
+           ${verProc ? ((a.checklist || []).length ? checklistHTML(a.checklist) : '<p class="vacio">Sin procedimiento</p>') : ""}</div>`
       : `<div class="box"><h4>Descripción de la solicitud</h4><p class="desc">${esc(a.tarea || a.descripcion || "")}</p></div>`;
     return `<div class="det">
       <div class="top">
@@ -13014,7 +13099,7 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, 
         <div><b class="sede">${esc(sedeNombre(data.sedes, a.sedeId))}</b> <span class="arbol">${esc(ubicacionTexto(data.sedes, a).split(" · ").slice(0, -1).join(" · "))}</span></div>
         ${esPrev ? "" : `<div class="arbol">Fecha solicitud: ${esc(cuando(a.fecha, a.hora))}</div>`}
       </div>
-      <div class="cols">
+      <div class="cols" style="${secciones.fotos ? "" : "grid-template-columns:1fr"}">
         <div class="col">
           ${izquierda}
           <div class="box datos">
@@ -13023,14 +13108,14 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, 
             <div><span>Fecha finalizada:</span> ${esc(cuando(a.fechaCompletada, a.horaCompletada))}</div>
             ${minutosTrabajadosDe(a) > 0 && !sinTiempo ? `<div><span>Tiempo trabajado:</span> ${esc(fmtMin(minutosTrabajadosDe(a)))}</div>` : ""}
           </div>
-          <div class="box"><h4>Bitácora trabajos</h4>${registro || '<p class="vacio">Sin anotaciones</p>'}</div>
-          <div class="box"><h4 class="mat-h"><span>Materiales / servicios</span>${sinValores ? "" : `<span>Total: ${money(costo)}</span>`}</h4>
-            ${mat.length ? `<table class="mat"><tbody>${mat.map(([n, c, v]) => `<tr><td>${esc(n)}</td><td class="c">${esc(c)}</td><td class="r">${esc(dinero(v))}</td></tr>`).join("")}</tbody></table>` : '<p class="vacio">Sin materiales ni servicios</p>'}</div>
+          ${verBit ? `<div class="box"><h4>Bitácora trabajos</h4>${registro || '<p class="vacio">Sin anotaciones</p>'}</div>` : ""}
+          ${verMat ? `<div class="box"><h4 class="mat-h"><span>Materiales / servicios</span>${sinValores ? "" : `<span>Total: ${money(costo)}</span>`}</h4>
+            ${mat.length ? `<table class="mat"><tbody>${mat.map(([n, c, v]) => `<tr><td>${esc(n)}</td><td class="c">${esc(c)}</td>${sinValores ? "" : `<td class="r">${esc(dinero(v))}</td>`}</tr>`).join("")}</tbody></table>` : '<p class="vacio">Sin materiales ni servicios</p>'}</div>` : ""}
         </div>
-        <div class="col">
+        ${secciones.fotos ? `<div class="col">
           ${cajaFotos("Fotos del solicitante", fotosSolicitudDe(a), 120)}
           ${cajaFotos("Evidencia del técnico", fotosDe(a), 110)}
-        </div>
+        </div>` : ""}
       </div>
     </div>`;
   }).join("");
@@ -13114,6 +13199,7 @@ ${FOTOS_CSS}
 .det .mat-h{display:flex;justify-content:space-between}
 .det .mat{width:100%;border-collapse:collapse}
 .det .mat td{padding:1px 3px;font-size:7.8pt;border-bottom:1px solid #EFEDE8;vertical-align:top}
+.det .box .reg{margin:0}
 .det .mat td.c{width:22%;white-space:nowrap}.det .mat td.r{width:20%;text-align:right;white-space:nowrap}
 </style></head><body>
 <div class="hdr">
