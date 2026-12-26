@@ -8728,6 +8728,11 @@ function FilaServicioEditable({ r, onGuardar, onCancelar, textoBoton, conTarifar
    · Por valorar: servicios agregados a una orden sin precio (como Pendientes de compra).
    · Proformas: lo valorado, con su proforma por sede y su aprobación. Ejecutado lo marca la orden al completarse.
    · Tarifario: servicios conocidos con su unidad y costo de referencia (sin stock). */
+/* Fecha de la orden con la que el servicio cuenta en el mes de costos (la misma que usa el Dashboard) */
+const fechaServicio = (o) => (o.fechaCompletada ? { f: o.fechaCompletada, de: "cierre" }
+  : o.fechaProgramada ? { f: o.fechaProgramada, de: "programada" }
+  : { f: o.fecha || "", de: "reporte" });
+
 function VistaServicios({ data, persist, user }) {
   const acciones = useAcciones(data, persist, user);
   const [sub, setSub] = useState("valorar");
@@ -8765,7 +8770,7 @@ function VistaServicios({ data, persist, user }) {
   };
   const txt = f.texto.trim().toLowerCase();
   const claves = {
-    orden: (r) => r.o.codigo || "", sede: (r) => sedeNombre(data.sedes, r.sedeId), tipo: (r) => r.l.tipo, titulo: (r) => r.l.detalle.toLowerCase(),
+    orden: (r) => r.o.codigo || "", fecha: (r) => fechaServicio(r.o).f || "9999", sede: (r) => sedeNombre(data.sedes, r.sedeId), tipo: (r) => r.l.tipo, titulo: (r) => r.l.detalle.toLowerCase(),
     cant: (r) => Number(r.l.cantidad) || 0, costo: (r) => Number(r.l.costo) || 0, total: (r) => r.total, estado: (r) => ORDEN_ESTADO_LINEA.indexOf(r.est),
   };
   const visibles = base
@@ -8852,7 +8857,7 @@ function VistaServicios({ data, persist, user }) {
   );
   const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
   const conChk = sub === "proformas";
-  const nCols = conChk ? 10 : 9;
+  const nCols = conChk ? 11 : 10;
   const inputCelda = "border rounded px-1.5 py-0.5 text-[11px] bg-white text-right";
   return (
     <div className="mt-4 space-y-3">
@@ -8922,7 +8927,7 @@ function VistaServicios({ data, persist, user }) {
           )}
 
           <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-            <table className="w-full text-xs text-left" style={{ minWidth: conChk ? 1040 : 960 }}>
+            <table className="w-full text-xs text-left" style={{ minWidth: conChk ? 1120 : 1040 }}>
               <thead>
                 <tr style={{ background: COLORS.cream }}>
                   {conChk && (
@@ -8930,6 +8935,7 @@ function VistaServicios({ data, persist, user }) {
                       onChange={() => setSel((x) => (visibles.every((r) => x.includes(r.key)) ? x.filter((k) => !visibles.some((r) => r.key === k)) : [...new Set([...x, ...visibles.map((r) => r.key)])]))} /></th>
                   )}
                   {cab("orden", "Orden", filtroLista("orden", "Orden"))}
+                  {cab("fecha", "Fecha")}
                   {cab("sede", "Sede", filtroLista("sede", "Sede"))}
                   {cab("tipo", "Tipo", filtroLista("tipo", "Tipo de servicio"))}
                   {cab("titulo", "Detalle", <FiltroColumna tipo="texto" titulo="Detalle" valor={f.texto} onChange={(v) => setFiltro({ texto: v })} />)}
@@ -8948,6 +8954,10 @@ function VistaServicios({ data, persist, user }) {
                   <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) ? `${COLORS.orange}0D` : "white" }}>
                     {conChk && <td className="px-2 py-1.5"><input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(sel, setSel, r.key)} /></td>}
                     <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>{r.o.codigo}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap" style={cChar} title="Fecha con la que cuenta en el mes de costos: la de cierre, o la programada, o la del reporte">
+                      {fechaServicio(r.o).f ? fmtDMY(fechaServicio(r.o).f) : "—"}
+                      <span className="block text-[10px]" style={cSlate}>{fechaServicio(r.o).de}</span>
+                    </td>
                     <td className="px-2 py-1.5" style={cChar}>{sedeNombre(data.sedes, r.sedeId)}<span className="block text-[10px]" style={cSlate}>{ubicacionTexto(data.sedes, r.o).split(" · ").slice(0, -1).join(" · ")}</span></td>
                     <td className="px-2 py-1.5"><b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b></td>
                     <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 320 }}>
@@ -8982,7 +8992,7 @@ function VistaServicios({ data, persist, user }) {
               {visibles.length > 0 && (
                 <tfoot>
                   <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                    <td colSpan={conChk ? 7 : 6} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>{visibles.length} servicio(s)</td>
+                    <td colSpan={conChk ? 8 : 7} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>{visibles.length} servicio(s)</td>
                     <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalVisible)}</td>
                     <td colSpan={2} />
                   </tr>
