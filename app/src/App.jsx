@@ -10927,7 +10927,8 @@ function referenciasDe(data) {
    "usado" (consumido) y no se cuenta dos veces. */
 function valorMaterialesOrden(item, referencia) {
   const usado = costoConsumos(item);
-  const pedido = (item.necesidades || [])
+  /* Orden completada: lo que se pidió y no se usó ya no suma (pasa a bodega); solo cuenta lo consumido */
+  const pedido = item.estado === "completada" ? 0 : (item.necesidades || [])
     .filter((n) => ["pendiente", "comprado", "por_usar", "entregado"].includes(n.estado) && !n.noRequerido && !n.consumido)
     .reduce((a, n) => a + (["comprado", "entregado"].includes(n.estado) && Number(n.valorCompra) > 0
       ? Number(n.valorCompra)
@@ -12045,7 +12046,7 @@ function exportarActividadesCSV(filas, data, { conValores = true, secciones = SE
   // Cantidades siempre; el precio solo si el usuario puede ver costos
   const textoMateriales = (o) => [
     ...(o.consumos || []).map((c) => `${c.nombre} x ${c.cantidad} ${c.unidad || "u"}${conValores ? ` = ${(c.cantidad * c.costoUnitario).toFixed(2)}` : ""}`),
-    ...(o.necesidades || []).filter((n) => !n.consumido && !n.noRequerido && !["cancelado", "usado"].includes(n.estado))
+    ...(o.estado === "completada" ? [] : (o.necesidades || [])).filter((n) => !n.consumido && !n.noRequerido && !["cancelado", "usado"].includes(n.estado))
       .map((n) => `${n.nombre} x ${n.cantidad} ${n.unidad || "u"} (${ESTADOS_NECESIDAD[n.estado]?.label || n.estado})`),
     ...(o.materiales || []).map((m) => `${m.nombre} x ${m.cantidad} ${m.unidad || "u"}`),
   ].join(" | ");
@@ -13065,7 +13066,7 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, 
   const filasMatServ = (a) => {
     const filas = [];
     (a.consumos || []).forEach((c) => filas.push([c.nombre, `${c.cantidad} ${c.unidad || "u"}`, c.cantidad * c.costoUnitario]));
-    (a.necesidades || []).filter((n) => !n.consumido && !n.noRequerido && !["cancelado", "usado"].includes(n.estado)).forEach((n) => {
+    (a.estado === "completada" ? [] : (a.necesidades || [])).filter((n) => !n.consumido && !n.noRequerido && !["cancelado", "usado"].includes(n.estado)).forEach((n) => {
       const valorPagado = ["comprado", "entregado"].includes(n.estado) && Number(n.valorCompra) > 0 ? Number(n.valorCompra) : referencia(n).unit * (Number(n.cantidad) || 0);
       filas.push([n.nombre, `${n.cantidad} ${n.unidad || "u"}`, valorPagado]);
     });
