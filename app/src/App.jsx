@@ -561,6 +561,17 @@ const serviciosDeSedeMes = (data, sedeId, mes) =>
 /* En los costos del Dashboard solo cuenta lo ejecutado: el servicio suelto completado
    y las líneas de servicio ya ejecutadas dentro de una orden. Lo valorado, aprobado o
    programado que aún no se hizo no suma. */
+const detalleServiciosEjecutadosSedeMes = (data, sedeId, mes) => [
+  ...serviciosDeSedeMes(data, sedeId, mes).filter((x) => x.estado === "completada" && costoServicio(x) > 0).map((x) => ({
+    key: `srv:${x.id}`, codigo: x.codigo || "Servicio", sedeId, detalle: [x.tipoProveedor, x.proveedor, x.trabajo || x.detalle || x.descripcion].filter(Boolean).join(" · ") || "Servicio",
+    fecha: x.fechaCompletada || x.fecha || "", valor: costoServicio(x),
+  })),
+  ...[...(data.ordenes || []), ...(data.solicitudes || [])].filter((o) => o.sedeId === sedeId && mesContable(o) === mes)
+    .flatMap((o) => (o.serviciosReq || []).filter((l) => l.estado === "ejecutado" && totalLinea(l) > 0).map((l) => ({
+      key: `lin:${o.id}:${l.id}`, codigo: o.codigo || "Orden", sedeId, detalle: `${l.tipo} · ${l.detalle}${Number(l.cantidad) > 1 ? ` × ${l.cantidad}` : ""}`,
+      fecha: l.ejecutadoEn || o.fechaCompletada || o.fechaProgramada || o.fecha || "", valor: totalLinea(l),
+    }))),
+];
 const costoServiciosEjecutadosSedeMes = (data, sedeId, mes) =>
   serviciosDeSedeMes(data, sedeId, mes).filter((x) => x.estado === "completada").reduce((a, x) => a + costoServicio(x), 0)
   + costoLineasSedeMes(data, sedeId, mes);
@@ -4452,6 +4463,9 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
   const serieKPI = useMemo(() => serieConfiabilidad(data, alcance, mes), [data, sedeFiltro, mes, sedeIds.join(",")]);
   // Sede desplegada en la tarjeta de presupuesto, con sus órdenes del mes
   const [detallePres, setDetallePres] = useState(null);
+  const [verServ, setVerServ] = useState(false);     // costo por estudiante: desglose de servicios ejecutados
+  const detalleServ = verServ ? alcance.flatMap((id) => detalleServiciosEjecutadosSedeMes(data, id, mes))
+    .sort((x, y) => String(x.fecha).localeCompare(String(y.fecha))) : [];
   const actividadesPres = detallePres
     ? actividadesDeSedeMes(data, detallePres, mes)
         .filter((a) => costoConsumos(a) > 0)
@@ -4637,11 +4651,33 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
                 ["Materiales", kpi.costoMateriales, COLORS.orange],
                 ["Servicios externos", kpi.costoServicios, "#3B6EA5"],
               ].map(([label, val, color]) => (
-                <div key={label} className="flex items-center justify-between text-[11px]">
-                  <span className="flex items-center gap-1.5" style={cChar}>
-                    <span className="w-2 h-2 rounded-full" style={{ background: color }} />{label}
-                  </span>
-                  <span className="font-semibold" style={{ color }}>{money(val)}</span>
+                <div key={label}>
+                  <div className="flex items-center justify-between text-[11px]">
+                    {label === "Servicios externos" && val > 0 ? (
+                      <button type="button" onClick={() => setVerServ(!verServ)} className="flex items-center gap-1.5" style={cChar}>
+                        <span className="w-2 h-2 rounded-full" style={{ background: color }} />{label}
+                        <span className="text-[10px]" style={cSlate}>{verServ ? "▲" : "▼ ver detalle"}</span>
+                      </button>
+                    ) : (
+                      <span className="flex items-center gap-1.5" style={cChar}>
+                        <span className="w-2 h-2 rounded-full" style={{ background: color }} />{label}
+                      </span>
+                    )}
+                    <span className="font-semibold" style={{ color }}>{money(val)}</span>
+                  </div>
+                  {label === "Servicios externos" && verServ && (
+                    <div className="mt-1 mb-1 ml-3.5 border rounded-md bg-white" style={bLine}>
+                      {detalleServ.length === 0 ? <p className="px-2 py-1.5 text-[10px]" style={cSlate}>Sin servicios ejecutados este mes.</p> : detalleServ.map((x, k) => (
+                        <div key={x.key} className="flex items-start justify-between gap-2 px-2 py-1 text-[10px]" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+                          <span className="min-w-0" style={cChar}>
+                            <b>{x.codigo}</b> · {x.detalle}
+                            <span className="block" style={cSlate}>{x.fecha ? fmtDMY(x.fecha) : "—"}{!sedeFiltro && sedeIds.length > 1 ? ` · ${sedeNombre(data.sedes, x.sedeId)}` : ""}</span>
+                          </span>
+                          <span className="font-semibold shrink-0" style={{ color }}>{money(x.valor)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
