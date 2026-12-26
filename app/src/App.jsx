@@ -558,20 +558,38 @@ const mesServicio = (s) => mesKey(s.fecha || s.createdAt || "");
 const serviciosDeSedeMes = (data, sedeId, mes) =>
   (data.servicios || []).filter((s) => s.sedeId === sedeId && s.estado !== "rechazada" && mesServicio(s) === mes);
 
+/* En los costos del Dashboard solo cuenta lo ejecutado: el servicio suelto completado
+   y las líneas de servicio ya ejecutadas dentro de una orden. Lo valorado, aprobado o
+   programado que aún no se hizo no suma. */
+const detalleServiciosEjecutadosSedeMes = (data, sedeId, mes) => [
+  ...serviciosDeSedeMes(data, sedeId, mes).filter((x) => x.estado === "completada" && costoServicio(x) > 0).map((x) => ({
+    key: `srv:${x.id}`, codigo: x.codigo || "Servicio", sedeId, detalle: [x.tipoProveedor, x.proveedor, x.trabajo || x.detalle || x.descripcion].filter(Boolean).join(" · ") || "Servicio",
+    fecha: x.fechaCompletada || x.fecha || "", valor: costoServicio(x),
+  })),
+  ...[...(data.ordenes || []), ...(data.solicitudes || [])].filter((o) => o.sedeId === sedeId && mesContable(o) === mes)
+    .flatMap((o) => (o.serviciosReq || []).filter((l) => l.estado === "ejecutado" && totalLinea(l) > 0).map((l) => ({
+      key: `lin:${o.id}:${l.id}`, codigo: o.codigo || "Orden", sedeId, detalle: `${l.tipo} · ${l.detalle}${Number(l.cantidad) > 1 ? ` × ${l.cantidad}` : ""}`,
+      fecha: l.ejecutadoEn || o.fechaCompletada || o.fechaProgramada || o.fecha || "", valor: totalLinea(l),
+    }))),
+];
+const costoServiciosEjecutadosSedeMes = (data, sedeId, mes) =>
+  serviciosDeSedeMes(data, sedeId, mes).filter((x) => x.estado === "completada").reduce((a, x) => a + costoServicio(x), 0)
+  + costoLineasSedeMes(data, sedeId, mes);
+
 /* Servicios externos que van como líneas dentro de la orden: cuentan en el mes
    de la orden (cuando se completó o está programada) por su valor desde que se
    valoran; lo rechazado no suma. */
 const costoLineasSedeMes = (data, sedeId, mes) =>
   [...(data.ordenes || []), ...(data.solicitudes || [])]
     .filter((o) => o.sedeId === sedeId && mesContable(o) === mes)
-    .reduce((a, o) => a + valorLineas(o), 0);
+    .reduce((a, o) => a + (o.serviciosReq || []).filter((l) => l.estado === "ejecutado").reduce((b, l) => b + totalLinea(l), 0), 0);
 
 function presupuestoSedeMes(data, sedeId, mes) {
   const acts = actividadesDeSedeMes(data, sedeId, mes);
   const gastado = acts.reduce((s, a) => s + costoConsumos(a), 0);
 
   const servicios = serviciosDeSedeMes(data, sedeId, mes);
-  const costoServicios = servicios.reduce((s, x) => s + costoServicio(x), 0) + costoLineasSedeMes(data, sedeId, mes);
+  const costoServicios = costoServiciosEjecutadosSedeMes(data, sedeId, mes);
 
   const presupuesto = presupuestoDeSede(data, sedeId);
   const disponible = presupuesto - gastado;
@@ -697,7 +715,7 @@ function indicadoresMes(data, sedeIds, mes) {
     (data.solicitudes || []).forEach((x) => {
       if (x.sedeId === id && mesContable(x) === mes) costoCorrectivo += costoConsumos(x);
     });
-    costoServicios += serviciosDeSedeMes(data, id, mes).reduce((a, x) => a + costoServicio(x), 0) + costoLineasSedeMes(data, id, mes);
+    costoServicios += costoServiciosEjecutadosSedeMes(data, id, mes);
     costoFee += Number(sede?.feeServicio) || 0;
     estudiantes += Number(sede?.estudiantes) || 0;
   });
@@ -4445,6 +4463,9 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
   const serieKPI = useMemo(() => serieConfiabilidad(data, alcance, mes), [data, sedeFiltro, mes, sedeIds.join(",")]);
   // Sede desplegada en la tarjeta de presupuesto, con sus órdenes del mes
   const [detallePres, setDetallePres] = useState(null);
+  const [verServ, setVerServ] = useState(false);     // costo por estudiante: desglose de servicios ejecutados
+  const detalleServ = verServ ? alcance.flatMap((id) => detalleServiciosEjecutadosSedeMes(data, id, mes))
+    .sort((x, y) => String(x.fecha).localeCompare(String(y.fecha))) : [];
   const actividadesPres = detallePres
     ? actividadesDeSedeMes(data, detallePres, mes)
         .filter((a) => costoConsumos(a) > 0)
@@ -4630,11 +4651,33 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
                 ["Materiales", kpi.costoMateriales, COLORS.orange],
                 ["Servicios externos", kpi.costoServicios, "#3B6EA5"],
               ].map(([label, val, color]) => (
-                <div key={label} className="flex items-center justify-between text-[11px]">
-                  <span className="flex items-center gap-1.5" style={cChar}>
-                    <span className="w-2 h-2 rounded-full" style={{ background: color }} />{label}
-                  </span>
-                  <span className="font-semibold" style={{ color }}>{money(val)}</span>
+                <div key={label}>
+                  <div className="flex items-center justify-between text-[11px]">
+                    {label === "Servicios externos" && val > 0 ? (
+                      <button type="button" onClick={() => setVerServ(!verServ)} className="flex items-center gap-1.5" style={cChar}>
+                        <span className="w-2 h-2 rounded-full" style={{ background: color }} />{label}
+                        <span className="text-[10px]" style={cSlate}>{verServ ? "▲" : "▼ ver detalle"}</span>
+                      </button>
+                    ) : (
+                      <span className="flex items-center gap-1.5" style={cChar}>
+                        <span className="w-2 h-2 rounded-full" style={{ background: color }} />{label}
+                      </span>
+                    )}
+                    <span className="font-semibold" style={{ color }}>{money(val)}</span>
+                  </div>
+                  {label === "Servicios externos" && verServ && (
+                    <div className="mt-1 mb-1 ml-3.5 border rounded-md bg-white" style={bLine}>
+                      {detalleServ.length === 0 ? <p className="px-2 py-1.5 text-[10px]" style={cSlate}>Sin servicios ejecutados este mes.</p> : detalleServ.map((x, k) => (
+                        <div key={x.key} className="flex items-start justify-between gap-2 px-2 py-1 text-[10px]" style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
+                          <span className="min-w-0" style={cChar}>
+                            <b>{x.codigo}</b> · {x.detalle}
+                            <span className="block" style={cSlate}>{x.fecha ? fmtDMY(x.fecha) : "—"}{!sedeFiltro && sedeIds.length > 1 ? ` · ${sedeNombre(data.sedes, x.sedeId)}` : ""}</span>
+                          </span>
+                          <span className="font-semibold shrink-0" style={{ color }}>{money(x.valor)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -8728,6 +8771,11 @@ function FilaServicioEditable({ r, onGuardar, onCancelar, textoBoton, conTarifar
    · Por valorar: servicios agregados a una orden sin precio (como Pendientes de compra).
    · Proformas: lo valorado, con su proforma por sede y su aprobación. Ejecutado lo marca la orden al completarse.
    · Tarifario: servicios conocidos con su unidad y costo de referencia (sin stock). */
+/* Fecha de la orden con la que el servicio cuenta en el mes de costos (la misma que usa el Dashboard) */
+const fechaServicio = (o) => (o.fechaCompletada ? { f: o.fechaCompletada, de: "cierre" }
+  : o.fechaProgramada ? { f: o.fechaProgramada, de: "programada" }
+  : { f: o.fecha || "", de: "reporte" });
+
 function VistaServicios({ data, persist, user }) {
   const acciones = useAcciones(data, persist, user);
   const [sub, setSub] = useState("valorar");
@@ -8765,7 +8813,7 @@ function VistaServicios({ data, persist, user }) {
   };
   const txt = f.texto.trim().toLowerCase();
   const claves = {
-    orden: (r) => r.o.codigo || "", sede: (r) => sedeNombre(data.sedes, r.sedeId), tipo: (r) => r.l.tipo, titulo: (r) => r.l.detalle.toLowerCase(),
+    orden: (r) => r.o.codigo || "", fecha: (r) => fechaServicio(r.o).f || "9999", sede: (r) => sedeNombre(data.sedes, r.sedeId), tipo: (r) => r.l.tipo, titulo: (r) => r.l.detalle.toLowerCase(),
     cant: (r) => Number(r.l.cantidad) || 0, costo: (r) => Number(r.l.costo) || 0, total: (r) => r.total, estado: (r) => ORDEN_ESTADO_LINEA.indexOf(r.est),
   };
   const visibles = base
@@ -8852,7 +8900,7 @@ function VistaServicios({ data, persist, user }) {
   );
   const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
   const conChk = sub === "proformas";
-  const nCols = conChk ? 10 : 9;
+  const nCols = conChk ? 11 : 10;
   const inputCelda = "border rounded px-1.5 py-0.5 text-[11px] bg-white text-right";
   return (
     <div className="mt-4 space-y-3">
@@ -8922,7 +8970,7 @@ function VistaServicios({ data, persist, user }) {
           )}
 
           <div className="overflow-x-auto border rounded-md bg-white" style={bLine}>
-            <table className="w-full text-xs text-left" style={{ minWidth: conChk ? 1040 : 960 }}>
+            <table className="w-full text-xs text-left" style={{ minWidth: conChk ? 1120 : 1040 }}>
               <thead>
                 <tr style={{ background: COLORS.cream }}>
                   {conChk && (
@@ -8930,6 +8978,7 @@ function VistaServicios({ data, persist, user }) {
                       onChange={() => setSel((x) => (visibles.every((r) => x.includes(r.key)) ? x.filter((k) => !visibles.some((r) => r.key === k)) : [...new Set([...x, ...visibles.map((r) => r.key)])]))} /></th>
                   )}
                   {cab("orden", "Orden", filtroLista("orden", "Orden"))}
+                  {cab("fecha", "Fecha")}
                   {cab("sede", "Sede", filtroLista("sede", "Sede"))}
                   {cab("tipo", "Tipo", filtroLista("tipo", "Tipo de servicio"))}
                   {cab("titulo", "Detalle", <FiltroColumna tipo="texto" titulo="Detalle" valor={f.texto} onChange={(v) => setFiltro({ texto: v })} />)}
@@ -8948,6 +8997,10 @@ function VistaServicios({ data, persist, user }) {
                   <tr key={r.key} style={{ borderTop: `1px solid ${COLORS.line}`, background: sel.includes(r.key) ? `${COLORS.orange}0D` : "white" }}>
                     {conChk && <td className="px-2 py-1.5"><input type="checkbox" checked={sel.includes(r.key)} onChange={() => alternar(sel, setSel, r.key)} /></td>}
                     <td className="px-2 py-1.5 font-bold whitespace-nowrap" style={cChar}>{r.o.codigo}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap" style={cChar} title="Fecha con la que cuenta en el mes de costos: la de cierre, o la programada, o la del reporte">
+                      {fechaServicio(r.o).f ? fmtDMY(fechaServicio(r.o).f) : "—"}
+                      <span className="block text-[10px]" style={cSlate}>{fechaServicio(r.o).de}</span>
+                    </td>
                     <td className="px-2 py-1.5" style={cChar}>{sedeNombre(data.sedes, r.sedeId)}<span className="block text-[10px]" style={cSlate}>{ubicacionTexto(data.sedes, r.o).split(" · ").slice(0, -1).join(" · ")}</span></td>
                     <td className="px-2 py-1.5"><b className="text-[10px] uppercase" style={{ color: TIPO_SERVICIO_COLOR }}>{r.l.tipo}</b></td>
                     <td className="px-2 py-1.5" style={{ ...cChar, maxWidth: 320 }}>
@@ -8982,7 +9035,7 @@ function VistaServicios({ data, persist, user }) {
               {visibles.length > 0 && (
                 <tfoot>
                   <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                    <td colSpan={conChk ? 7 : 6} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>{visibles.length} servicio(s)</td>
+                    <td colSpan={conChk ? 8 : 7} className="px-2 py-1.5 text-[11px] font-semibold" style={cChar}>{visibles.length} servicio(s)</td>
                     <td className="px-2 py-1.5 text-right font-bold whitespace-nowrap" style={cOrange}>{money(totalVisible)}</td>
                     <td colSpan={2} />
                   </tr>
