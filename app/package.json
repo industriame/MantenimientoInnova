@@ -37,6 +37,8 @@
     "brace-expansion": "^5.0.12",
     "minimatch": "^11.0.8",
     "cross-spawn": "^7.1.1",
-    "flatted": "^3.5.0"
+    "flatted": "^3.5.0",
+    "es-toolkit": "^1.53.1",
+    "semver": "^6.3.2"
   }
 }
