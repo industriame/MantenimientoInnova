@@ -3338,7 +3338,9 @@ function ChecklistEjecucion({ items, onChange, readOnly, compacto }) {
    ========================================================================= */
 
 function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
-  const [fecha, setFecha] = useState(item.fechaProgramada || fmtDate(new Date()));
+  // Sale de espera: queda Programada en la nueva fecha, salvo que se marque que sigue detenida
+  const enEspera = item.estado === "espera";
+  const [fecha, setFecha] = useState(enEspera && (item.fechaProgramada || "") < fmtDate(new Date()) ? fmtDate(new Date()) : item.fechaProgramada || fmtDate(new Date()));
   const [motivo, setMotivo] = useState("");
   const [detalle, setDetalle] = useState("");
   const [dejarEnEspera, setDejarEnEspera] = useState(item.estado === "en_proceso");
@@ -3349,7 +3351,11 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
   const cambiaFecha = fecha !== item.fechaProgramada;
   // Mover la actividad hacia atrás es adelantarla: se sugiere ese motivo
   const seAdelanta = cambiaFecha && item.fechaProgramada && fecha < item.fechaProgramada;
-  const motivoFinal = motivo || (seAdelanta ? MOTIVOS_REPROG[0] : MOTIVOS_REPROG[1]);
+  const sinCambio = enEspera ? !fecha || (!dejarEnEspera && fecha < fmtDate(new Date())) || (dejarEnEspera && !cambiaFecha) : !cambiaFecha && !dejarEnEspera;
+  const estadoFinal = dejarEnEspera ? "espera" : enEspera ? "programada" : item.estado;
+  // Al salir de espera se sugiere el motivo según por qué estaba detenida
+  const sugerido = !enEspera ? MOTIVOS_REPROG[1] : { cliente: "Solicitud del cliente", material: MOTIVOS_REPROG[1], "material listo": MOTIVOS_REPROG[1], acceso: "Sin acceso al área", personal: "Falta de personal o herramienta" }[item.motivoEspera] || "Otro";
+  const motivoFinal = motivo || (seAdelanta ? MOTIVOS_REPROG[0] : sugerido);
 
   useEffect(() => {
     if (seAdelanta) { setMotivo(MOTIVOS_REPROG[0]); setDejarEnEspera(false); }
@@ -3406,7 +3412,7 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
           {dejarEnEspera && <CheckCircle2 size={11} color="white" />}
         </span>
         <span>
-          <span className="text-xs font-semibold block" style={cChar}>Marcar como “En espera”</span>
+          <span className="text-xs font-semibold block" style={cChar}>{enEspera ? "Sigue en espera" : "Marcar como “En espera”"}</span>
           <span className="text-[10px]" style={cSlate}>
             El trabajo está detenido por una causa externa. Deja de contar como tiempo de ejecución activo
             y se distingue de lo que sí se está atendiendo.
@@ -3415,18 +3421,18 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
       </button>
       )}
 
-      <button disabled={(!cambiaFecha && !dejarEnEspera) || !momentoBien}
+      <button disabled={sinCambio || !momentoBien}
         onClick={() => {
           onConfirm({
             momento: momento || undefined,
             fechaProgramada: fecha,
-            estado: dejarEnEspera ? "espera" : item.estado,
+            estado: estadoFinal,
             registro: {
               id: uid("rep"),
               fechaAnterior: item.fechaProgramada || "",
               fechaNueva: fecha,
               estadoAnterior: item.estado,
-              estadoNuevo: dejarEnEspera ? "espera" : item.estado,
+              estadoNuevo: estadoFinal,
               motivo: motivoFinal, detalle: detalle.trim(),
               usuarioId: usuario?.id || "",
               sello: momento ? `${momento.fecha} · ${momento.hora}` : `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
@@ -3438,8 +3444,8 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
         style={{ background: COLORS.orange }}>
         Reprogramar y registrar
       </button>
-      {!cambiaFecha && !dejarEnEspera && (
-        <p className="text-[10px] text-center" style={cSlate}>Cambia la fecha o márcala en espera para registrar el movimiento.</p>
+      {sinCambio && (
+        <p className="text-[10px] text-center" style={cSlate}>{enEspera ? "Elige una fecha de hoy en adelante (si sigue en espera, una distinta a la actual)." : "Cambia la fecha o márcala en espera para registrar el movimiento."}</p>
       )}
     </div>
   );
@@ -4739,12 +4745,12 @@ function Dashboard({ data, persist, sedes, mes, onMesChange, mostrarPresupuesto,
 /* Tarjeta de una solicitud propia. Se muestra compacta y el botón de
    información abre la ficha completa, para que la lista se pueda recorrer
    de un vistazo aunque haya muchas. */
-function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial = 0 }) {
+function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial = 0, ajena = false }) {
   const [abierta, setAbierta] = useState(false);
-  const porCalificar = s.estado === "completada" && !s.calificacion && !s.esServicio;
+  const porCalificar = !ajena && s.estado === "completada" && !s.calificacion && !s.esServicio;
   // Mientras la novedad no esté cerrada, el solicitante puede sumar o
   // cambiar su foto — sirve cuando se le olvidó adjuntarla al reportarla.
-  const puedeEditarFoto = !!onActualizar && s.estado !== "completada" && !s.esServicio;
+  const puedeEditarFoto = !ajena && !!onActualizar && s.estado !== "completada" && !s.esServicio;
 
   return (
     <div className="border rounded-md" style={{ ...cardStyle, borderLeft: `3px solid ${ESTADOS[s.estado]?.color || COLORS.line}` }}>
@@ -4771,9 +4777,9 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial 
             </button>
           </div>
         </div>
-        <p className="text-[10px] mt-1" style={cSlate}>{s.fecha} · {s.hora}</p>
+        <p className="text-[10px] mt-1" style={cSlate}>{s.fecha} · {s.hora}{ajena ? ` · Reportó ${usuarioNombre(data.usuarios, s.solicitanteId)}` : ""}</p>
         {/* La calificación va a la vista, sin tener que abrir el detalle */}
-        {s.estado === "completada" && !s.esServicio && (
+        {!ajena && s.estado === "completada" && !s.esServicio && (
           <BloqueCalificacion solicitud={s} onCalificar={onCalificar} estrellasIniciales={califInicial} />
         )}
         {s.esServicio && (
@@ -4810,7 +4816,7 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial 
             </p>
           )}
 
-          <FotosEvidencia fotos={fotosSolicitudDe(s)} readOnly={!puedeEditarFoto} label="Fotos que enviaste" carpeta="solicitudes"
+          <FotosEvidencia fotos={fotosSolicitudDe(s)} readOnly={!puedeEditarFoto} label={ajena ? "Fotos del solicitante" : "Fotos que enviaste"} carpeta="solicitudes"
             onChange={(fotos) => onActualizar(patchFotosSolicitud(fotos))} />
 
           <FotosEvidencia fotos={fotosDe(s)} readOnly />
@@ -5314,7 +5320,7 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
 
   return (
    <ProveedorDetalle data={data}>
-    <div className="w-full max-w-6xl mx-auto px-4 lg:px-8 pb-16">
+    <div className="w-full max-w-screen-2xl mx-auto px-4 lg:px-8 pb-16">
       <AppHeader user={user} onLogout={onLogout} ultimaSync={ultimaSync} sedesTexto={sede.nombre} />
       <Tabs tabs={tabs} active={tab} onChange={setTab} />
 
@@ -7083,7 +7089,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
 
   return (
    <ProveedorDetalle data={data}>
-    <div className="w-full max-w-6xl mx-auto px-4 lg:px-8 pb-16">
+    <div className="w-full max-w-screen-2xl mx-auto px-4 lg:px-8 pb-16">
       <AppHeader user={user} onLogout={onLogout} ultimaSync={ultimaSync} sedesTexto={`${misSedes.length} sede${misSedes.length === 1 ? "" : "s"}`} />
       <Tabs tabs={tabs} active={tab} onChange={setTab} />
 
@@ -7111,7 +7117,7 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
 
       {tab === "programacion" && (
         <PanelProgramacion data={data} sedes={misSedes} pendientes={pendientes} onActivar={setActivar}
-          tecnicoDefault={user.id} onEditar={setEjecutar} ocultarCosto
+          tecnicoDefault={user.id} onEditar={setEjecutar} acciones={acciones} ocultarCosto
           extraCabecera={(
             <button onClick={() => setHallazgo(true)}
               className="ml-1 flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-white"
@@ -7982,7 +7988,7 @@ function diasEnEspera(o) {
 
 /* Árbol por sede para las órdenes que no están en el ciclo de programación (en espera e infraestructura).
    items: [{ o, dias, nota }] ya ordenados. */
-function ArbolPorSede({ titulo, color, items, sedes, todosLosSedes, onEditar, ocultarCosto }) {
+function ArbolPorSede({ titulo, color, items, sedes, todosLosSedes, onEditar, onReprogramar, ocultarCosto }) {
   const [abiertas, setAbiertas] = useState({});
   if (!items.length) return null;
   const hoy = fmtDate(new Date());
@@ -8014,6 +8020,10 @@ function ArbolPorSede({ titulo, color, items, sedes, todosLosSedes, onEditar, oc
                     </span>
                     <span className="block break-words" style={cChar}>{o.tarea}</span>
                   </button>
+                  {onReprogramar && (
+                    <button type="button" onClick={() => onReprogramar(o)} title="Reprogramar" aria-label={`Reprogramar ${o.codigo}`}
+                      className="shrink-0 text-[10px] font-semibold" style={cOrange}>Reprogramar</button>
+                  )}
                   <BotonDetalle item={ocultarCosto ? { ...o, ocultarCosto: true } : o} size={12} />
                 </div>
               ))}
@@ -8026,7 +8036,8 @@ function ArbolPorSede({ titulo, color, items, sedes, todosLosSedes, onEditar, oc
 }
 
 /* Los dos bloques bajo Pendientes: En espera e Infraestructura (abiertas; lo de infraestructura solo sale ahí). */
-function BloquesFueraDeCiclo({ data, sedes, fCrit, onEditar, ocultarCosto }) {
+function BloquesFueraDeCiclo({ data, sedes, fCrit, onEditar, acciones, ocultarCosto }) {
+  const [repro, setRepro] = useState(null);   // orden en espera que se está reprogramando
   const ids = sedes.map((s) => s.id);
   const visible = (o) => ids.includes(o.sedeId) && pasaCriticidad(fCrit)(o);
   const correctivos = (data.solicitudes || []).map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion })).filter(visible);
@@ -8043,7 +8054,21 @@ function BloquesFueraDeCiclo({ data, sedes, fCrit, onEditar, ocultarCosto }) {
   const comun = { sedes, todosLosSedes: data.sedes, onEditar, ocultarCosto };
   return (
     <>
-      <ArbolPorSede titulo="En espera" color={COLORS.ambar} items={enEspera} {...comun} />
+      <ArbolPorSede titulo="En espera" color={COLORS.ambar} items={enEspera} onReprogramar={acciones ? setRepro : undefined} {...comun} />
+      {repro && (
+        <Modal title="Reprogramar actividad" onClose={() => setRepro(null)} wide>
+          <FormReprogramar item={repro} data={data} usuario={acciones.usuario} onClose={() => setRepro(null)}
+            onConfirm={({ fechaProgramada, estado, registro, momento }) => {
+              acciones.updateActividad(repro, {
+                fechaProgramada, estado, ...(estado === "espera" ? {} : { motivoEspera: "" }),
+                reprogramaciones: [...(repro.reprogramaciones || []), registro],
+              }, { comentario: {
+                texto: `Reprogramada: ${registro.motivo}${registro.detalle ? ` · ${registro.detalle}` : ""}`,
+                etiqueta: estado === "espera" ? "espera" : "", momento,
+              } });
+            }} />
+        </Modal>
+      )}
       <ArbolPorSede titulo="Infraestructura" color="#7B5EA7" items={infra} {...comun} />
     </>
   );
@@ -8307,7 +8332,7 @@ function FiltroCriticidad({ value, onChange }) {
   );
 }
 
-function PanelProgramacion({ data, sedes, pendientes, onActivar, onPlanificar, tecnicoDefault, nota, onEditar, ocultarCosto, verValor, extraCabecera }) {
+function PanelProgramacion({ data, sedes, pendientes, onActivar, onPlanificar, tecnicoDefault, nota, onEditar, acciones, ocultarCosto, verValor, extraCabecera }) {
   const [fCrit, setFCrit] = useState("todas");
   const pendientesVista = pendientes.filter(pasaCriticidad(fCrit));
   return (
@@ -8317,7 +8342,7 @@ function PanelProgramacion({ data, sedes, pendientes, onActivar, onPlanificar, t
         <p className="text-[9px] leading-tight mb-1.5" style={cSlate}>{nota}</p>
         <ArbolPendientes sedes={sedes} todosLosSedes={data.sedes} usuarios={data.usuarios}
           pendientes={pendientesVista} onActivar={onActivar} onPlanificar={onPlanificar} ocultarCosto={ocultarCosto} />
-        <BloquesFueraDeCiclo data={data} sedes={sedes} fCrit={fCrit} onEditar={onEditar} ocultarCosto={ocultarCosto} />
+        <BloquesFueraDeCiclo data={data} sedes={sedes} fCrit={fCrit} onEditar={onEditar} acciones={acciones} ocultarCosto={ocultarCosto} />
       </div>
       <div className="w-full lg:w-2/3 xl:w-3/4">
         <SectionTitle>Calendario de programación</SectionTitle>
@@ -8383,7 +8408,7 @@ function AdminProgramacion({ data, persist, persistYa, user, foco }) {
   return (
     <div>
       <PanelProgramacion data={data} sedes={data.sedes} pendientes={pendientes} onActivar={setActivar}
-        onEditar={setEjecutar} verValor onPlanificar={(p) => setPlanificar(p.solicitudId)}
+        onEditar={setEjecutar} acciones={acciones} verValor onPlanificar={(p) => setPlanificar(p.solicitudId)}
         extraCabecera={(
           <button onClick={() => novedad.setNuevo(true)}
             className="ml-1 flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-white"
@@ -9429,7 +9454,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     }
   }
   (data.solicitudes || []).filter((s) => idsSede.includes(s.sedeId)
-    && (esAdmin || (esCliente ? s.solicitanteId === user.id : s.tecnicoId === user.id))).forEach((s) => {
+    && (esAdmin || esCliente || s.tecnicoId === user.id)).forEach((s) => {
     const v = valorMaterialesOrden(s, referencia);
     filas.push({
       key: s.id, id: s.id, tipo: "correctivo", codigo: s.codigo || "", sedeId: s.sedeId, ubicacion: ubicacionTexto(data.sedes, s),
@@ -9478,7 +9503,9 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     estado: (x) => `${atrasada(x) ? 0 : 1}${String(ESTADOS_FILTRO.indexOf(x.estado)).padStart(2, "0")}${x.fProg || "9999"}`,
   };
   // Calificación: solo las solicitudes completadas se califican
-  const califEstado = (r) => (r.tipo !== "correctivo" || r.estado !== "completada" ? "na" : r.calif > 0 ? String(r.calif) : "pend");
+  // El solicitante califica solo lo que él reportó; lo demás de su sede lo ve sin calificar
+  const ajena = (r) => esCliente && r.raw?.solicitanteId !== user.id;
+  const califEstado = (r) => (r.tipo !== "correctivo" || r.estado !== "completada" ? "na" : r.calif > 0 ? String(r.calif) : ajena(r) ? "na" : "pend");
   // Valor de cada fila en las columnas con lista, y cómo se muestra
   const valorCol = {
     codigo: (r) => r.codigo || "Sin código", tipo: (r) => r.tipo, area: (r) => (r.infra ? "infra" : "mant"), sede: (r) => r.sedeId,
@@ -9678,7 +9705,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     <div className="mt-4 space-y-3">
       <div className="flex items-start gap-2 flex-wrap">
         <p className="text-xs flex-1 min-w-48" style={cSlate}>
-          {esCliente ? "Tus solicitudes en una sola tabla. " : "Preventivos y correctivos en una sola tabla; el servicio es un adicional dentro de la orden. "}
+          {esCliente ? "Solicitudes y preventivos de tu sede en una sola tabla. " : "Preventivos y correctivos en una sola tabla; el servicio es un adicional dentro de la orden. "}
           Elige tarjetas para acotar por sede, tipo y fechas, y filtra desde cada encabezado.
         </p>
         <button type="button" onClick={() => setDescarga("pdf")} disabled={!aDescargar.length || !!pdf}
@@ -9890,7 +9917,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   {mostrar("calif") && (
                     <td className={td} title={r.raw?.comentarioCalif || undefined}>
                       {ce === "na" ? <span style={cSlate}>—</span>
-                        : esCliente ? (
+                        : esCliente && !ajena(r) ? (
                           <Estrellas valor={r.calif} size={11}
                             onChange={(n) => { setCalifPrevia(n); setVerSol(r.id); }} />
                         ) : ce === "pend" ? mini(<Chip color={COLORS.ambar}>Pendiente</Chip>)
@@ -9972,7 +9999,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       )}
       {solVista && (
         <Modal title={solVista.codigo} onClose={() => { setVerSol(null); setCalifPrevia(0); }} wide>
-          <TarjetaSolicitudMia s={solVista} data={data} califInicial={califPrevia}
+          <TarjetaSolicitudMia s={solVista} data={data} califInicial={califPrevia} ajena={solVista.solicitanteId !== user.id}
             onCalificar={(patch) => onActualizarSolicitud?.(solVista.id, patch)}
             onActualizar={(patch) => onActualizarSolicitud?.(solVista.id, patch)} />
         </Modal>
