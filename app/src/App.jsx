@@ -1687,7 +1687,7 @@ function useAcciones(data, persist, usuario) {
     },
     /* Cambia la cantidad de un material que ya se descontó de bodega (avance o espera): se ajustan la existencia,
        el consumo de la orden y el pedido. No se hace en una orden finalizada. */
-    cambiarCantidadUsada: (item, nec, nueva) => {
+    cambiarCantidadUsada: (item, nec, nueva, consumoId) => {
       const dif = nueva - (Number(nec.cantidad) || 0);
       if (!dif || nueva <= 0) return;
       const col = item.tipo === "preventivo" ? "ordenes" : item.tipo === "servicio" ? "servicios" : "solicitudes";
@@ -1698,8 +1698,7 @@ function useAcciones(data, persist, usuario) {
         [col]: (d[col] || []).map((o) => (o.id !== item.id ? o : {
           ...o,
           necesidades: (o.necesidades || []).map((n) => (n.id === nec.id ? { ...n, cantidad: nueva } : n)),
-          consumos: (o.consumos || []).map((c) => (c.necId === nec.id ? { ...c, cantidad: nueva } : c)),
-          observaciones: conRegistro(o.observaciones, [lineaRegistro(usuario?.nombre, `Material usado ajustado: ${nec.nombre} ${nec.cantidad} → ${nueva} ${nec.unidad || "u"}`, "correccion")]),
+          consumos: (o.consumos || []).map((c) => (c.id === consumoId ? { ...c, cantidad: nueva } : c)),
         })),
       }, (() => {
         const reg = (d.stock || []).find((x) => x.id === nec.stockId);
@@ -1707,19 +1706,31 @@ function useAcciones(data, persist, usuario) {
         return reg ? [nuevoMovStock({ id: idMov, reg, tipo: dif > 0 ? "consumo" : "devolucion", delta: -dif, antes, despues: Math.max(0, antes - dif), orden: item, usuario, detalle: `Ajuste de cantidad en ${item.codigo || "la orden"}` })] : [];
       })()));
     },
-    // Devolver a bodega lo cargado por error
+    /* Devolver a bodega lo cargado por error. El pedido del que salió ese consumo queda quitado de la orden,
+       para que no se vuelva a descontar al finalizar. */
     devolverStock: (item, consumo) => {
-      const reg = data.stock.find((x) => x.id === consumo.stockId);
-      const stock = data.stock.map((x) => (x.id === consumo.stockId ? { ...x, cantidad: x.cantidad + consumo.cantidad } : x));
-      const stockMovPend = reg ? [...(data.stockMovPend || []), nuevoMovStock({ id: `mov:dev:${consumo.id}`, reg, tipo: "devolucion", delta: consumo.cantidad, antes: Number(reg.cantidad) || 0, despues: (Number(reg.cantidad) || 0) + consumo.cantidad, orden: item, usuario, detalle: `Devuelto desde ${item.codigo || "una orden"}` })] : (data.stockMovPend || []);
-      const sinConsumo = (a) => ({ ...a, consumos: (a.consumos || []).filter((c) => c.id !== consumo.id) });
-      if (item.tipo === "preventivo") {
-        return persist({ ...data, stock, stockMovPend, ordenes: data.ordenes.map((o) => (o.id === item.id ? sinConsumo(o) : o)) });
-      }
-      if (item.tipo === "servicio") {
-        return persist({ ...data, stock, stockMovPend, servicios: data.servicios.map((x) => (x.id === item.id ? sinConsumo(x) : x)) });
-      }
-      return persist({ ...data, stock, stockMovPend, solicitudes: data.solicitudes.map((x) => (x.id === item.id ? sinConsumo(x) : x)) });
+      const col = item.tipo === "preventivo" ? "ordenes" : item.tipo === "servicio" ? "servicios" : "solicitudes";
+      const ahora = new Date();
+      return persist((d) => {
+        const orden = (d[col] || []).find((o) => o.id === item.id);
+        const c = (orden?.consumos || []).find((x) => x.id === consumo.id);
+        if (!c) return d;   // ya se había devuelto
+        const nec = (orden.necesidades || []).find((n) => consumoDeNecesidad(orden, n)?.id === c.id);
+        const reg = (d.stock || []).find((x) => x.id === c.stockId);
+        const antes = Number(reg?.cantidad) || 0;
+        return conMovStock({
+          ...d,
+          stock: (d.stock || []).map((x) => (x.id === c.stockId ? { ...x, cantidad: antes + c.cantidad } : x)),
+          [col]: d[col].map((o) => (o.id !== item.id ? o : {
+            ...o,
+            consumos: o.consumos.filter((x) => x.id !== c.id),
+            ...(nec ? { necesidades: o.necesidades.map((n) => (n.id !== nec.id ? n : {
+              ...n, consumido: false, noRequerido: true, ...(n.estado === "usado" ? { estado: "cancelado" } : {}),
+              fechaEstado: fmtDate(ahora), horaEstado: fmtHora(ahora), actualizadoPor: usuario?.id || "",
+            })) } : {}),
+          })),
+        }, reg ? [nuevoMovStock({ id: `mov:dev:${c.id}`, reg, tipo: "devolucion", delta: c.cantidad, antes, despues: antes + c.cantidad, orden: item, usuario, detalle: `Devuelto desde ${item.codigo || "una orden"}` })] : []);
+      });
     },
     /* Eliminar una actividad por completo. Pensado para depurar durante las
        pruebas: en operación normal las órdenes se cierran, no se borran. */
@@ -1789,8 +1800,7 @@ function useAcciones(data, persist, usuario) {
       persist((d) => ({ ...d, catalogoServicios: [...(d.catalogoServicios || []), c] })),
     updateActividad: (item, patch, opciones = {}) => {
       /* Cada guardado deja rastro: se comparan los campos seguidos y se anexan
-         al log de la actividad. Queda oculto en la tarjeta y se consulta desde
-         el historial, para no ensuciar la vista de trabajo. */
+         al log de la actividad. No se muestra: en pantalla está la bitácora. */
       // Las correcciones administrativas no se registran: son ajustes de
       // captura durante las pruebas, no movimientos reales de la orden
       const movimientos = opciones.sinRegistro ? [] : diffCambios(item, patch, data.usuarios);
@@ -1812,14 +1822,24 @@ function useAcciones(data, persist, usuario) {
       const coment = opciones.comentario;
       /* Si el cambio de estado viene con su anotación (Iniciar, Avance, En
          espera…), la anotación ya lo explica: la línea "Estado: A → B" queda
-         solo en el historial para no repetir en la bitácora. */
+         solo en el log de la orden para no repetir en la bitácora. */
       const explicaEstado = (coment?.texto || "").trim() && coment?.etiqueta;
       const lineas = [
         ...movimientos.filter((m) => !(explicaEstado && m.campo === CAMPOS_SEGUIDOS.estado))
           .map((m) => lineaRegistro(autor, `${m.campo}: ${m.antes} → ${m.despues}`, undefined, momento)),
         ...((coment?.texto || "").trim() ? [lineaRegistro(autor, coment.texto, coment.etiqueta, momento, coment.minutos)] : []),
-        ...(opciones.consumos?.length ? [lineaRegistro(autor, opciones.consumos.map((c) => `${c.art.nombre} × ${c.cantidad} ${c.art.unidad || "u"}`).join("; "), "consumo")] : []),
       ];
+      /* Los materiales no se anotan uno por uno: al cerrar la orden queda una sola línea con todo lo usado. */
+      const lineaMateriales = (x, nuevos) => {
+        if (patch.estado !== "completada" || item.estado === "completada") return [];
+        const usados = new Map();
+        [...(x.consumos || []), ...nuevos].forEach((c) => {
+          const k = `${c.stockId}|${c.nombre}`;
+          const u = usados.get(k) || { ...c, cantidad: 0 };
+          usados.set(k, { ...u, cantidad: Math.round((u.cantidad + (Number(c.cantidad) || 0)) * 1000) / 1000 });
+        });
+        return usados.size ? [lineaRegistro(autor, [...usados.values()].map(textoNecesidad).join("; "), "consumo", momento)] : [];
+      };
       /* Pedidos de material: se suman (o actualizan) sobre la lista más
          reciente de la orden, igual que el registro. */
       const conNecesidades = (x) => {
@@ -1834,11 +1854,14 @@ function useAcciones(data, persist, usuario) {
         id: uid("con"), stockId: c.art.id, nombre: c.art.nombre, unidad: c.art.unidad,
         cantidad: c.cantidad, costoUnitario: c.art.costoUnitario, fecha: fmtDate(new Date()), ...(c.necId ? { necId: c.necId } : {}),
       }));
-      const aplicar = (x, p) => ({
-        ...x, ...p, ...conNecesidades(x),
-        ...(consumos.length ? { consumos: [...(x.consumos || []), ...consumos] } : {}),
-        ...(lineas.length ? { observaciones: conRegistro(x.observaciones, lineas) } : {}),
-      });
+      const aplicar = (x, p) => {
+        const todas = [...lineas, ...lineaMateriales(x, consumos)];
+        return {
+          ...x, ...p, ...conNecesidades(x),
+          ...(consumos.length ? { consumos: [...(x.consumos || []), ...consumos] } : {}),
+          ...(todas.length ? { observaciones: conRegistro(p.observaciones ?? x.observaciones, todas) } : {}),
+        };
+      };
       /* Reparación paliativa: se crea la orden correctiva para la solución
          definitiva, enlazada a la original, en el mismo guardado (el número
          se toma del contador vigente para no repetir códigos). */
@@ -3423,10 +3446,9 @@ function FormReprogramar({ item, data, usuario, onConfirm, onClose }) {
 }
 
 /* ============================================================================
-   HISTORIAL DE LA ORDEN
-   Todo cambio queda registrado, pero fuera de la vista principal: se consulta
-   desde el enlace "Historial". Incluye reprogramaciones y cambios de estado,
-   responsable, fechas y costos.
+   CAMBIOS DE LA ORDEN
+   Los cambios de estado, responsable, fechas y costos se guardan en el log de
+   la orden y se anotan en la bitácora, que es lo que se ve en pantalla.
    ========================================================================= */
 
 const CAMPOS_SEGUIDOS = {
@@ -3537,6 +3559,28 @@ function leerRegistro(obs) {
   return entradas;
 }
 
+/* Movimientos de material y de servicios (planificar, comprar, quitar, cambiar cantidad) anotados antes en la
+   bitácora: siguen guardados, pero no se muestran. Lo pedido se ve en Materiales y Servicios, y lo usado en la
+   línea de cierre. */
+const RE_MOVIMIENTO = /^(Cantidad de .+ → |Material quitado: |Material usado ajustado: |Servicio requerido \(|Servicio quitado \()/;
+const esMovimiento = (e) => !e.anterior && (["Planificar", "Requiere material", "Compra"].includes(e.etiqueta)
+  || (["Corrección", "Requiere servicio"].includes(e.etiqueta) && RE_MOVIMIENTO.test(e.texto)));
+const registroVisible = (obs) => textoRegistro(leerRegistro(obs).filter((e) => !esMovimiento(e)));
+
+/* Si cambia la fecha del reporte, la línea "Solicitud creada" se mueve con ella para que la línea de tiempo coincida. */
+const moverCreacion = (obs, fecha, hora) => textoRegistro(leerRegistro(obs).map((x) => (!x.anterior && /^Solicitud creada/.test(x.texto)
+  ? { ...x, fecha: `${fecha.slice(8, 10)}/${fecha.slice(5, 7)}/${fecha.slice(0, 4)} ${hora}` } : x)));
+
+/* Alta de una novedad: cuándo ocurrió (por defecto, ahora) y su primera línea de la bitácora. */
+function altaNovedad(form, user, usuarios) {
+  const ahora = ahoraMomento();
+  const { fecha, hora } = form.momento || ahora;
+  const base = form.solicitanteId && form.solicitanteId !== user?.id
+    ? `Solicitud creada a nombre de ${usuarioNombre(usuarios, form.solicitanteId)}` : "Solicitud creada";
+  return { fecha, hora, observaciones: lineaRegistro(user?.nombre,
+    form.momento ? `${base} (registrada el ${fmtDMY(ahora.fecha)} ${ahora.hora})` : base, undefined, form.momento) };
+}
+
 /* Vuelve a armar el texto del registro a partir de sus entradas. */
 function textoRegistro(entradas) {
   return entradas.map((e) => (e.anterior ? e.texto
@@ -3544,35 +3588,37 @@ function textoRegistro(entradas) {
 }
 
 /* Material pedido en la orden ("Requiere material"), cada pedido con su
-   estado. La bitácora solo guarda el texto: borrar o corregir esa línea no
-   cambia el pedido. Para quitar uno que sobra (por ejemplo, pedido dos
-   veces) el supervisor lo anula aquí y sale de Pendientes de compra. */
+   estado. Aquí se corrige la cantidad o se quita; los movimientos no van a
+   la bitácora. */
+const pedidosVigentes = (item) => (item?.necesidades || []).filter((n) => n.estado !== "cancelado" && !n.noRequerido);
+/* Consumo de bodega que corresponde a un pedido (los antiguos no guardaban el enlace: se busca el mismo artículo y cantidad). */
+const consumoDeNecesidad = (item, n) => (!n.consumido ? undefined
+  : (item.consumos || []).find((c) => c.necId === n.id)
+    || (item.consumos || []).find((c) => !c.necId && c.stockId === n.stockId && Number(c.cantidad) === Number(n.cantidad)));
 function PedidosOrden({ item, acciones, supervisor }) {
   const [anulando, setAnulando] = useState(null);
-  const pedidos = item.necesidades || [];
+  const pedidos = pedidosVigentes(item);   // lo quitado no se muestra
   if (!pedidos.length) return null;
-  const abierto = (n) => ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.noRequerido;
-  /* El técnico corrige su planificación: quita lo que aún no se compró
-     (pendiente) o no se usó de bodega (por usar). Lo comprado, solo el supervisor. */
-  const puedeAnular = (n) => abierto(n) && (supervisor || ["pendiente", "por_usar"].includes(n.estado));
-  /* La cantidad se cambia en cualquier momento mientras la orden no esté finalizada: lo planificado o por comprar
-     se corrige directo; lo que ya se descontó de bodega ajusta también la existencia. Lo comprado no se toca aquí. */
-  const consumoDe = (n) => (item.consumos || []).find((c) => c.necId === n.id);
-  const editable = (n) => item.estado !== "completada" && !n.noRequerido && n.estado !== "cancelado"
-    && (n.consumido ? !!consumoDe(n) : ["por_usar", "pendiente"].includes(n.estado));
+  /* Mientras la orden no esté finalizada, el técnico y el supervisor corrigen la cantidad o quitan cualquier material:
+     lo ya descontado vuelve a la bodega y lo comprado se queda en ella. Finalizada, solo el supervisor quita lo que
+     quedó sin usar. */
+  const abierta = item.estado !== "completada";
+  const consumoDe = (n) => consumoDeNecesidad(item, n);
+  const editable = (n) => abierta && (!n.consumido || !!consumoDe(n));
+  const puedeAnular = (n) => (abierta ? editable(n) : supervisor && ["pendiente", "comprado", "por_usar"].includes(n.estado) && !n.consumido);
   const cambiarCantidad = async (n, v) => {
     const nueva = Number(String(v).replace(",", "."));
     if (!(nueva > 0) || nueva === Number(n.cantidad)) return;
-    if (n.consumido) return acciones.cambiarCantidadUsada(item, n, nueva);
-    await acciones.updateActividad(item, {}, {
-      mapNecesidades: (x) => (x.id === n.id ? { ...x, cantidad: nueva } : x),
-      comentario: { texto: `Cantidad de ${n.nombre}: ${n.cantidad} → ${nueva} ${n.unidad || "u"}`, etiqueta: "correccion" },
-    });
+    if (n.consumido) return acciones.cambiarCantidadUsada(item, n, nueva, consumoDe(n).id);
+    await acciones.updateActividad(item, {}, { mapNecesidades: (x) => (x.id === n.id ? { ...x, cantidad: nueva } : x) });
   };
-  const consecuencia = (n) => (n.estado === "comprado" ? "Ya se compró: pasa a bodega."
+  const consecuencia = (n) => (n.consumido ? "Vuelve a la bodega de la sede."
+    : n.estado === "comprado" ? "Ya se compró: pasa a bodega."
+    : n.estado === "entregado" ? "Se queda en la bodega de la sede."
     : n.estado === "por_usar" ? "Deja de estar reservado en la bodega de la sede." : "Sale de Pendientes de compra.");
   const anular = async (n) => {
     setAnulando(null);
+    if (n.consumido) return acciones.devolverStock(item, consumoDe(n));
     const ahora = new Date();
     const quedan = pedidos.some((x) => x.id !== n.id && ["pendiente", "comprado"].includes(x.estado) && !x.noRequerido);
     const patch = item.estado === "espera" && item.motivoEspera === "material" && !quedan ? { motivoEspera: "material listo" } : {};
@@ -3580,31 +3626,30 @@ function PedidosOrden({ item, acciones, supervisor }) {
       mapNecesidades: (x) => (x.id !== n.id ? x : ["pendiente", "por_usar"].includes(x.estado)
         ? { ...x, estado: "cancelado", noRequerido: true, fechaEstado: fmtDate(ahora), horaEstado: fmtHora(ahora), actualizadoPor: acciones.usuario?.id || "" }
         : { ...x, noRequerido: true }),
-      comentario: { texto: `Material quitado: ${textoNecesidad(n)}${n.estado === "comprado" ? " (ya comprado, pasa a bodega)" : ""}`, etiqueta: "correccion" },
     });
   };
   return (
     <div className="border rounded-md bg-white text-left" style={{ borderColor: COLORS.line }}>
       {pedidos.map((n, k) => {
-        const e = ESTADOS_NECESIDAD[n.estado] || ESTADOS_NECESIDAD.pendiente;
+        const e = n.consumido ? ESTADOS_NECESIDAD.usado : ESTADOS_NECESIDAD[n.estado] || ESTADOS_NECESIDAD.pendiente;
         return (
           <div key={n.id} style={{ borderTop: k ? `1px solid ${COLORS.line}` : "none" }}>
             <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px]">
-              <span className="flex-1 min-w-0 break-words" style={n.noRequerido || n.estado === "cancelado" ? { ...cSlate, textDecoration: "line-through" } : cChar}>
+              <span className="flex-1 min-w-0 break-words" style={cChar}>
                 <b>{n.nombre}</b> × {editable(n)
                   ? <CampoVivo type="number" min="0" step="any" inputMode="decimal" value={n.cantidad} onCommit={(v) => cambiarCantidad(n, v)}
                       className="w-14 border rounded px-1.5 py-0.5 text-[11px] bg-white mx-0.5" style={inputStyle} />
                   : n.cantidad} {n.unidad || "u"}
                 <span className="text-[10px]" style={cSlate}> · {String(n.fecha || "").split("-").reverse().join("/")} {n.hora || ""}</span>
               </span>
-              <Chip color={e.color}>{n.noRequerido && n.estado !== "cancelado" ? "Quitado · a bodega" : e.label}</Chip>
+              <Chip color={e.color}>{e.label}</Chip>
               {puedeAnular(n) && anulando !== n.id && (
                 <button type="button" onClick={() => setAnulando(n.id)} className="shrink-0 text-[10px] font-semibold" style={{ color: COLORS.rojo }}>Quitar</button>
               )}
             </div>
             {anulando === n.id && (
               <div className="mx-2 mb-1.5 px-2 py-1.5 rounded-md text-[11px]" style={{ background: `${COLORS.rojo}0D` }}>
-                <p style={{ color: COLORS.rojo }}><b>¿Quitar «{n.nombre}» de la orden?</b> {consecuencia(n)} Queda anotado en la bitácora.</p>
+                <p style={{ color: COLORS.rojo }}><b>¿Quitar «{n.nombre}» de la orden?</b> {consecuencia(n)}</p>
                 <div className="flex gap-3 mt-1 font-semibold">
                   <button type="button" onClick={() => anular(n)} style={{ color: COLORS.rojo }}>Sí, quitar</button>
                   <button type="button" onClick={() => setAnulando(null)} style={cSlate}>No</button>
@@ -3626,7 +3671,7 @@ function MaterialesOrden({ item, data, acciones, supervisor }) {
   const cerrada = item.estado === "completada";
   return (
     <div className="space-y-1.5 text-left">
-      {(item.necesidades || []).length > 0
+      {pedidosVigentes(item).length > 0
         ? <PedidosOrden item={item} acciones={acciones} supervisor={supervisor} />
         : <p className="text-[11px]" style={cSlate}>Sin materiales planificados.</p>}
       {!cerrada && (agregando ? (
@@ -3666,9 +3711,7 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
   const [f, setF] = useState(vacio);
   const lineas = lineasDe(item);
   const tarifario = data.catalogoServicios || [];
-  const guardar = async (nuevas, texto) => {
-    await acciones.updateActividad(item, { serviciosReq: nuevas }, { sinRegistro: true, comentario: texto ? { texto, etiqueta: "servicio" } : undefined });
-  };
+  const guardar = (nuevas) => acciones.updateActividad(item, { serviciosReq: nuevas }, { sinRegistro: true });
   const elegirOrigen = (id) => {
     const c = tarifario.find((x) => x.id === id);
     setF(c ? { ...f, origen: id, tipo: c.tipo, detalle: c.desc, unidad: c.unidad || "servicio" } : { ...f, origen: "" });
@@ -3683,7 +3726,7 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
       costo, estado: costo == null ? "por_valorar" : "por_proformar", tarifarioId: f.origen || "", proveedor: "",
       creadoPor: acciones.usuario?.id || "", creadoEn: fmtDate(new Date()),
     };
-    await guardar([...lineas, linea], `Servicio requerido (${f.tipo}): ${detalle} × ${linea.cantidad} ${linea.unidad}`);
+    await guardar([...lineas, linea]);
     setF(vacio); setAgregando(false);
   };
   const campo = "border rounded-md px-2 py-1.5 text-xs bg-white w-full";
@@ -3715,10 +3758,10 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
                     <b>¿Quitar este servicio de la orden?</b>{" "}
                     {yaDecidido
                       ? `Ya está ${l.estado === "aprobada" ? "aprobado" : "en una proforma"}: al quitarlo deja de contar en el valor de la orden y en las proformas. Hazlo solo si es un duplicado o se canceló.`
-                      : "Sale de la lista de servicios por valorar y de las proformas."} Queda anotado en la bitácora.
+                      : "Sale de la lista de servicios por valorar y de las proformas."}
                   </p>
                   <div className="flex gap-3 mt-1 font-semibold">
-                    <button type="button" style={{ color: COLORS.rojo }} onClick={() => { setQuitando(null); guardar(lineas.filter((x) => x.id !== l.id), `Servicio quitado (${l.tipo}): ${l.detalle}`); }}>Sí, quitar</button>
+                    <button type="button" style={{ color: COLORS.rojo }} onClick={() => { setQuitando(null); guardar(lineas.filter((x) => x.id !== l.id)); }}>Sí, quitar</button>
                     <button type="button" style={cSlate} onClick={() => setQuitando(null)}>No</button>
                   </div>
                 </div>
@@ -3762,16 +3805,26 @@ function ServiciosOrden({ item, data, acciones, supervisor }) {
 function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200, onEditar }) {
   const [editando, setEditando] = useState(null);   // { i, texto, etiqueta }
   const [borrando, setBorrando] = useState(null);
+  const [abierta, setAbierta] = useState(false);     // plegada muestra solo la última anotación
   const todas = leerRegistro(texto);
   // Línea de tiempo real: por fecha y hora de cada anotación (la más reciente arriba), no por el orden en que se escribieron
-  const entradas = todas.map((e, i) => ({ ...e, i }))
+  const entradas = todas.map((e, i) => ({ ...e, i })).filter((e) => !esMovimiento(e))
     .sort((a, b) => (claveRegistro(b) < claveRegistro(a) ? -1 : claveRegistro(b) > claveRegistro(a) ? 1 : b.i - a.i));
   if (!entradas.length) return <p className="text-[11px] text-left" style={cSlate}>{vacio}</p>;
   const guardar = (nuevas) => { onEditar(textoRegistro(nuevas)); setEditando(null); setBorrando(null); };
   const icono = "p-0.5 shrink-0 opacity-60 hover:opacity-100";
+  const completa = abierta || !!onEditar;
   return (
-    <div className="border rounded-md bg-white text-left overflow-y-auto" style={{ borderColor: COLORS.line, maxHeight: onEditar ? alto * 1.6 : alto }}>
-      {entradas.map((e, k) => {
+    <div className="border rounded-md bg-white text-left" style={{ borderColor: COLORS.line }}>
+    {entradas.length > 1 && !onEditar && (
+      <button type="button" onClick={() => setAbierta(!abierta)} aria-expanded={abierta}
+        className="w-full flex items-center gap-1 px-2 py-1 text-[10px] font-semibold" style={{ color: COLORS.slate, borderBottom: `1px solid ${COLORS.line}` }}>
+        {abierta ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        {abierta ? "Mostrar solo lo último" : `Ver toda (${entradas.length})`}
+      </button>
+    )}
+    <div className="overflow-y-auto" style={{ maxHeight: onEditar ? alto * 1.6 : abierta ? alto * 1.6 : alto }}>
+      {(completa ? entradas : entradas.slice(0, 1)).map((e, k) => {
         const et = etiquetaDe(e.etiqueta);
         const borde = { borderTop: k ? `1px solid ${COLORS.line}` : "none" };
         if (editando?.i === e.i) {
@@ -3826,7 +3879,6 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
             </p>
             {onEditar && (borrando === e.i ? (
               <span className="flex items-center gap-1 shrink-0 text-[10px] font-semibold">
-                {etiquetaDe(e.etiqueta) === ETIQUETAS_REGISTRO.material && <span className="font-normal" style={cSlate}>No anula el pedido ·</span>}
                 <button type="button" onClick={() => guardar(todas.filter((_, j) => j !== e.i))} style={{ color: COLORS.rojo }}>Borrar</button>
                 <button type="button" onClick={() => setBorrando(null)} style={cSlate}>No</button>
               </span>
@@ -3845,6 +3897,7 @@ function RegistroOrden({ texto, vacio = "Sin anotaciones todavía.", alto = 200,
           </div>
         );
       })}
+    </div>
     </div>
   );
 }
@@ -3898,7 +3951,7 @@ const REG_CSS = `.reg{width:100%;border-collapse:collapse;font-size:6.6pt;line-h
 .reg td{padding:1px 3px;border-bottom:1px solid #EFEDE8;vertical-align:top}
 .reg .reg-f{width:1%;color:#8D939B;font-size:6.2pt;white-space:nowrap}`;
 function registroHTML(texto, esc, sinTiempo = false) {
-  const entradas = leerRegistro(texto).map((e, i) => ({ ...e, i }))
+  const entradas = leerRegistro(texto).filter((e) => !esMovimiento(e)).map((e, i) => ({ ...e, i }))
     .sort((a, b) => (claveRegistro(a) < claveRegistro(b) ? -1 : claveRegistro(a) > claveRegistro(b) ? 1 : a.i - b.i));
   if (!entradas.length) return "";
   return `<table class="reg">${entradas.map((e) => `<tr><td class="reg-f">${e.anterior ? "Anterior" : `${esc(`${e.fecha.slice(0, 6)}${e.fecha.slice(8)}`)} · ${esc(String(e.autor).split(" ")[0])}`}</td><td>${e.etiqueta ? `<b>[${esc(e.etiqueta)}]</b> ` : ""}${e.minutos > 0 && !sinTiempo ? `⏱ ${fmtMin(e.minutos)} · ` : ""}${esc(e.texto).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
@@ -3954,70 +4007,6 @@ function ListaMateriales({ materiales = [], onChange, stock = [], textoBoton, pe
             }}
             onNuevo={(nombre) => agregar({ nombre, unidad: "u" })} />
         </div>
-  );
-}
-
-/* Texto final del comentario: materiales + lo escrito. */
-function textoComentario(valor) {
-  const partes = [];
-  const mats = (valor.materiales || []).filter((m) => (m.nombre || "").trim());
-  if (mats.length) {
-    partes.push(mats.map((m) => `${m.nombre.trim()} × ${String(m.cantidad || 1).replace(",", ".")} ${(m.unidad || "u").trim()}${m.usar > 0 && m.comprar > 0 ? ` (${m.usar} de bodega, ${m.comprar} a comprar)`
-      : m.usar > 0 ? " (de bodega, se descuenta al finalizar)" : m.stockId || m.kardex ? "" : " (no está en el kardex)"}`).join("; "));
-  }
-  if ((valor.texto || "").trim()) partes.push(valor.texto.trim());
-  return partes.join(" · ");
-}
-
-function HistorialActividad({ item, data }) {
-  const log = (item.log || []).map((e) => ({ ...e }));
-  const reprog = (item.reprogramaciones || []).map((r) => ({
-    id: r.id, sello: r.sello, usuarioId: r.usuarioId,
-    titulo: "Reprogramación",
-    detalle: `${r.fechaAnterior || "sin fecha"} → ${r.fechaNueva} · ${r.motivo}`,
-    nota: r.detalle,
-    destacado: true,
-  }));
-  const eventos = [...log, ...reprog].sort((a, b) => (b.sello || "").localeCompare(a.sello || ""));
-
-  if (eventos.length === 0) return <Empty>Sin movimientos registrados todavía.</Empty>;
-
-  return (
-    <div className="space-y-1.5">
-      {eventos.map((e, i) => (
-        <div key={e.id || i} className="border rounded-md px-2.5 py-2"
-          style={{ borderColor: COLORS.line, borderLeft: `3px solid ${e.destacado ? COLORS.ambar : COLORS.line}` }}>
-          <p className="text-[11px] font-semibold" style={cChar}>
-            {e.titulo}
-            {e.detalle ? <span className="font-normal" style={cSlate}> · {e.detalle}</span> : null}
-          </p>
-          {e.nota && <p className="text-[11px] mt-0.5" style={cChar}>{e.nota}</p>}
-          <p className="text-[10px] mt-0.5" style={cSlate}>
-            {usuarioNombre(data.usuarios, e.usuarioId)} · {e.sello}
-          </p>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/* Enlace discreto que abre el historial en un popup. */
-function BotonHistorial({ item, data }) {
-  const [abierto, setAbierto] = useState(false);
-  const n = (item.log || []).length + (item.reprogramaciones || []).length;
-  return (
-    <>
-      <button onClick={(e) => { e.stopPropagation(); setAbierto(true); }}
-        title="Historial de cambios de esta orden"
-        className="flex items-center gap-1 text-[10px] font-semibold" style={cSlate}>
-        <Clock size={11} /> Historial{n > 0 ? ` (${n})` : ""}
-      </button>
-      {abierto && (
-        <Modal title={`Historial · ${item.codigo || "actividad"}`} onClose={() => setAbierto(false)} wide>
-          <HistorialActividad item={item} data={data} />
-        </Modal>
-      )}
-    </>
   );
 }
 
@@ -4131,12 +4120,14 @@ function SelectorArticulo({ articulos, value, onChange, onNuevo, textoBoton }) {
   );
 }
 
-function ConsumoStock({ item, stockSede, onRegistrar, onQuitar, readOnly, soloLista }) {
+function ConsumoStock({ item, stockSede, onRegistrar, onQuitar, readOnly, soloLista, sinValores }) {
   const [sel, setSel] = useState("");
   const [cant, setCant] = useState(1);
 
-  const consumos = item.consumos || [];
-  const total = costoConsumos(item);
+  // Sin valores (técnico): lo que ya se ve como "Usado" en Materiales no se repite aquí
+  const enMateriales = new Set(sinValores ? pedidosVigentes(item).map((n) => consumoDeNecesidad(item, n)?.id) : []);
+  const consumos = (item.consumos || []).filter((c) => !enMateriales.has(c.id));
+  const total = sinValores ? 0 : costoConsumos(item);
   const art = stockSede.find((x) => x.id === sel);
   // Acepta coma o punto como separador decimal
   const numCant = Number(String(cant).replace(",", "."));
@@ -4158,7 +4149,7 @@ function ConsumoStock({ item, stockSede, onRegistrar, onQuitar, readOnly, soloLi
             <div key={c.id} className="flex items-center justify-between text-xs gap-2 border rounded-md px-2 py-1.5" style={bLine}>
               <span className="min-w-0 break-words" style={cChar}>{c.nombre} · {c.cantidad} {c.unidad}</span>
               <span className="flex items-center gap-2 shrink-0">
-                <span className="font-semibold" style={cOrange}>{money(c.cantidad * c.costoUnitario)}</span>
+                {!sinValores && <span className="font-semibold" style={cOrange}>{money(c.cantidad * c.costoUnitario)}</span>}
                 {!readOnly && <button onClick={() => onQuitar(c)}><Trash2 size={12} color={COLORS.slate} /></button>}
               </span>
             </div>
@@ -4865,11 +4856,14 @@ function FormReportarNovedad({
   const [solicitanteId, setSolicitanteId] = useState(user.id);
   const [infra, setInfra] = useState(false);
   const [enviando, setEnviando] = useState(false);
+  // Técnico y supervisor pueden reportar algo que ya pasó (o que ya atendieron); null = ahora
+  const [momento, setMomento] = useState(null);
+  const conMomento = ["tecnico", "admin"].includes(user.rol);
 
   const sede = sedes.find((s) => s.id === sedeId);
   const fase = sede?.fases.find((f) => f.id === faseId);
   const ahora = new Date();
-  const valido = sedeId && descripcion.trim() && solicitanteId;
+  const valido = sedeId && descripcion.trim() && solicitanteId && momentoOk(momento, "");
 
   // Quién pudo haber detectado la novedad en esa sede
   const posiblesSolicitantes = elegirSolicitante
@@ -4893,11 +4887,14 @@ function FormReportarNovedad({
           <p className="font-semibold" style={cSlate}>{elegirSolicitante ? "Registra" : "Reporta"}</p>
           <p style={cChar}>{user.nombre}</p>
         </div>
-        <div>
-          <p className="font-semibold" style={cSlate}>Fecha y hora</p>
-          <p style={cChar}>{fmtDate(ahora)} · {fmtHora(ahora)}</p>
-        </div>
+        {!conMomento && (
+          <div>
+            <p className="font-semibold" style={cSlate}>Fecha y hora</p>
+            <p style={cChar}>{fmtDate(ahora)} · {fmtHora(ahora)}</p>
+          </div>
+        )}
       </div>
+      {conMomento && <MomentoRegistro valor={momento} onChange={setMomento} etiqueta="¿Cuándo ocurrió?" />}
 
       {!fija && (
         <>
@@ -4979,7 +4976,7 @@ function FormReportarNovedad({
         onClick={async () => {
           setEnviando(true);
           try {
-            await onSubmit({ sedeId, faseId, activoId, descripcion, criticidad, fotos, solicitanteId, area: infra ? "infraestructura" : "" });
+            await onSubmit({ sedeId, faseId, activoId, descripcion, criticidad, fotos, solicitanteId, momento, area: infra ? "infraestructura" : "" });
             onClose();
           } finally {
             setEnviando(false);
@@ -5274,21 +5271,18 @@ function VistaSolicitante({ data, persist, persistYa, user, onLogout, ultimaSync
   };
 
   const crearSolicitud = async (ubic, form) => {
-    const now = new Date();
-        const nueva = {
+    const nueva = {
       id: uid("sol"),
       codigo: "",
       sedeId: sede.id, faseId: ubic.faseId, activoId: ubic.activoId,
       descripcion: form.descripcion, criticidad: form.criticidad || "", area: form.area || "",
-      solicitanteId: form.solicitanteId || user.id, fecha: fmtDate(now), hora: fmtHora(now),
+      solicitanteId: form.solicitanteId || user.id, ...altaNovedad(form, user, data.usuarios),
       estado: "pendiente",
       /* Se asigna de una vez el técnico de la sede para que la vea en "Mis
          actividades" desde que se reporta. Sigue sin fecha, así que
          permanece en "Sin Programar" hasta que se le agende. */
       tecnicoId: form.area ? "" : (tecnicosDeSede(data.usuarios, sede.id)[0]?.id || ""),
       fechaProgramada: "", fechaCompletada: "",
-      observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
-        ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
       foto: "", ...patchFotosSolicitud(form.fotos || []), resolucion: "",
       materiales: [], materialesEstado: "",
       calificacion: 0, comentarioCalif: "",
@@ -5384,21 +5378,21 @@ function TarjetaPendiente({ item, sedes, usuarios, onActivar, onPlanificar, ocul
   const sem = semaforoDe(item);
 
   return (
-    <div className="border rounded-md p-2.5" style={{ borderColor: COLORS.line, borderLeft: `3px solid ${tipoColor}`, background: "white" }}>
-      <div className="flex items-center justify-between gap-2 mb-1">
+    <div className="border rounded px-1.5 py-1 leading-tight" style={{ borderColor: COLORS.line, borderLeft: `3px solid ${tipoColor}`, background: "white" }}>
+      <div className="flex items-center justify-between gap-1 mb-0.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <TipoChip tipo={item.tipo} />
           {item.codigo && <span className="text-[10px] font-bold" style={cChar}>{item.codigo}</span>}
         </div>
         <span className="flex items-center gap-1.5 shrink-0">
-          <BotonDetalle item={ocultarCosto ? { ...item, ocultarCosto: true } : item} size={13} />
+          <BotonDetalle item={ocultarCosto ? { ...item, ocultarCosto: true } : item} size={12} />
           <Semaforo item={item} />
         </span>
       </div>
-      <p className="text-xs font-semibold" style={cChar}>{item.tarea}</p>
-      <p className="text-[10px] mt-0.5" style={cSlate}>{ubicacionTexto(sedes, item)}</p>
+      <p className="text-[10.5px] font-semibold leading-tight" style={cChar}>{item.tarea}</p>
+      <p className="text-[9px] mt-0.5" style={cSlate}>{ubicacionTexto(sedes, item)}</p>
 
-      <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+      <div className="flex items-center gap-1 mt-0.5 flex-wrap">
         <Chip color={sem.color}>{sem.label}</Chip>
         {esPrev && <><Chip>{item.frecuencia}</Chip>{item.duracionValor ? <Chip>~{item.duracionValor} {dur}</Chip> : null}</>}
         {esPrev && item.categoria && <Chip color={COLORS.orange}>{item.categoria}</Chip>}
@@ -5406,7 +5400,7 @@ function TarjetaPendiente({ item, sedes, usuarios, onActivar, onPlanificar, ocul
         {esServ && item.estadoServicio && <EstadoChip estado={item.estadoServicio} />}
       </div>
 
-      <p className="text-[10px] mt-1" style={cSlate}>
+      <p className="text-[9px] mt-0.5" style={cSlate}>
         {esPrev
           ? `Último mantenimiento: ${item.ultimoMantenimiento || "sin registro previo"}`
           : esServ
@@ -5419,13 +5413,13 @@ function TarjetaPendiente({ item, sedes, usuarios, onActivar, onPlanificar, ocul
           Servicio externo — ya programado. Se gestiona desde la pestaña Servicios.
         </p>
       ) : onActivar && (
-        <div className="mt-2 flex gap-1.5">
-          <button onClick={onActivar} className="flex-1 text-[11px] font-semibold py-1.5 rounded" style={{ background: tipoColor, color: "white" }}>
+        <div className="mt-1 flex gap-1">
+          <button onClick={onActivar} className="flex-1 text-[10px] font-semibold py-1 rounded" style={{ background: tipoColor, color: "white" }}>
             Programar
           </button>
           {/* Correctivo: materiales antes de agendarlo, para saber su costo */}
           {item.tipo === "correctivo" && onPlanificar && (
-            <button onClick={onPlanificar} className="flex-1 text-[11px] font-semibold py-1.5 rounded border bg-white"
+            <button onClick={onPlanificar} className="flex-1 text-[10px] font-semibold py-1 rounded border bg-white"
               style={{ borderColor: tipoColor, color: tipoColor }}>
               Planificar{(item.necesidades || []).some((n) => !["cancelado"].includes(n.estado) && !n.noRequerido) ? " ✓" : ""}
             </button>
@@ -5447,10 +5441,10 @@ function GrupoTipo({ tipo, items, todosLosSedes, usuarios, onActivar, onPlanific
 
   return (
     <div className="border rounded-md overflow-hidden" style={{ borderColor: COLORS.line, borderLeft: `3px solid ${meta.color}` }}>
-      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-2 py-1.5"
+      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-1.5 px-1.5 py-0.5"
         style={{ background: open ? COLORS.paper : "white" }}>
         {open ? <ChevronDown size={12} color={COLORS.slate} /> : <ChevronRight size={12} color={COLORS.slate} />}
-        <span className="text-[11px] font-bold uppercase tracking-wide flex-1 text-left" style={{ color: meta.color }}>
+        <span className="text-[9.6px] font-bold uppercase tracking-wide flex-1 text-left" style={{ color: meta.color }}>
           {TIPO_PLURAL[tipo]}
         </span>
         {urgentes > 0 && <Chip color={COLORS.rojo}>{urgentes} urg.</Chip>}
@@ -5458,7 +5452,7 @@ function GrupoTipo({ tipo, items, todosLosSedes, usuarios, onActivar, onPlanific
       </button>
 
       {open && (
-        <div className="p-1.5 space-y-1.5" style={{ borderTop: `1px solid ${COLORS.line}` }}>
+        <div className="p-1 space-y-1" style={{ borderTop: `1px solid ${COLORS.line}` }}>
           {ordenarPorUrgencia(items).map((item) => (
             <TarjetaPendiente key={item.key} item={item} sedes={todosLosSedes} usuarios={usuarios}
               onActivar={onActivar ? () => onActivar(item) : null}
@@ -5475,7 +5469,7 @@ function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar
   const toggle = (id) => setAbiertas((p) => ({ ...p, [id]: !p[id] }));
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1">
       {sedes.map((sede) => {
         const items = pendientes.filter((p) => p.sedeId === sede.id);
         if (items.length === 0) return null;
@@ -5484,10 +5478,10 @@ function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar
 
         return (
           <div key={sede.id} className="border rounded-md overflow-hidden" style={cardStyle}>
-            <button onClick={() => toggle(sede.id)} className="w-full flex items-center gap-2.5 p-2.5" style={{ background: abierta ? COLORS.cream : "white" }}>
-              {abierta ? <ChevronDown size={15} color={COLORS.charcoal} /> : <ChevronRight size={15} color={COLORS.charcoal} />}
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: sedeColor(todosLosSedes, sede.id) }} />
-              <span className="text-sm font-bold flex-1 text-left truncate" style={cChar}>{sede.nombre}</span>
+            <button onClick={() => toggle(sede.id)} className="w-full flex items-center gap-1.5 px-1.5 py-1" style={{ background: abierta ? COLORS.cream : "white" }}>
+              {abierta ? <ChevronDown size={12} color={COLORS.charcoal} /> : <ChevronRight size={12} color={COLORS.charcoal} />}
+              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: sedeColor(todosLosSedes, sede.id) }} />
+              <span className="text-[11px] font-bold flex-1 text-left truncate" style={cChar}>{sede.nombre}</span>
               <span className="flex items-center gap-1 shrink-0">
                 {["preventivo", "correctivo", "servicio"].map((t) => {
                   const n = items.filter((i) => i.tipo === t).length;
@@ -5498,7 +5492,7 @@ function ArbolPendientes({ sedes, todosLosSedes, usuarios, pendientes, onActivar
             </button>
 
             {abierta && (
-              <div className="p-2 space-y-1.5" style={{ borderTop: `1px solid ${COLORS.line}` }}>
+              <div className="p-1 space-y-1" style={{ borderTop: `1px solid ${COLORS.line}` }}>
                 {["preventivo", "correctivo", "servicio"].map((tipo) => {
                   const grupo = items.filter((i) => i.tipo === tipo);
                   if (grupo.length === 0) return null;
@@ -5735,7 +5729,11 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   // Los correctivos no pueden empezar antes de reportarse; un preventivo sí puede registrarse después de realizado (el técnico no lo activó a tiempo)
   const minCreacion = item.tipo === "correctivo" && item.fecha ? `${item.fecha} ${item.hora || "00:00"}` : "";
   const minInicio = item.fechaInicio ? `${item.fechaInicio} ${item.horaInicio || "00:00"}` : minCreacion;
-  const momIniOk = momentoOk(momIni, minCreacion);
+  /* Quien reportó la novedad y también la atiende puede iniciarla antes de la hora del reporte (la registró después
+     de hacerla): la fecha del reporte se mueve a ese inicio. */
+  const minIniciar = item.solicitanteId && item.solicitanteId === acciones.usuario?.id ? "" : minCreacion;
+  const mueveReporte = !!momIni?.fecha && !!momIni?.hora && !!minCreacion && !minIniciar && claveMomento(momIni) < minCreacion;
+  const momIniOk = momentoOk(momIni, minIniciar);
   const momOk = momentoOk(mom, minInicio);
 
   const iniciar = async () => {
@@ -5747,6 +5745,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       await acciones.updateActividad(item, {
         estado: "en_proceso",
         ...(item.fechaInicio ? {} : { fechaInicio: cuando.fecha, horaInicio: cuando.hora }),
+        ...(mueveReporte ? { fecha: cuando.fecha, hora: cuando.hora, observaciones: moverCreacion(item.observaciones, cuando.fecha, cuando.hora) } : {}),
       }, { comentario: { texto: `Se inicia ${que} ${item.codigo || ""}`.trim(), etiqueta: "inicio", momento: momIni || undefined } });
       setMomIni(null);
     } finally {
@@ -5757,7 +5756,8 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
   if (porIniciar) {
     return (
       <div className="rounded-md p-2.5 space-y-2" style={{ background: `${COLORS.orange}0D`, border: `1px solid ${COLORS.orange}33` }}>
-        <MomentoRegistro valor={momIni} onChange={setMomIni} minimo={minCreacion} etiqueta="Fecha y hora de inicio" />
+        <MomentoRegistro valor={momIni} onChange={setMomIni} minimo={minIniciar} etiqueta="Fecha y hora de inicio" />
+        {mueveReporte && momIniOk && <p className="text-[10px]" style={{ color: COLORS.ambar }}>Es anterior al reporte: la fecha del reporte pasará a ser esta.</p>}
         <button type="button" onClick={iniciar} disabled={enviando || !momIniOk}
           className="w-full py-2.5 rounded-md text-sm font-semibold text-white disabled:opacity-40" style={{ background: COLORS.orange }}>
           Iniciar orden
@@ -5991,7 +5991,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
           usuarioId, sello: mom ? `${mom.fecha} · ${mom.hora}` : `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
         }];
       }
-      const cuerpo = tipo === "material" ? textoComentario({ materiales: mats, texto: t })
+      const cuerpo = tipo === "material" ? t   // los materiales se ven en la orden; a la bitácora va solo la nota escrita
         : tipo === "espera" ? `${motivo}${t ? `: ${t}` : ""}`
         : tipo === "continua" ? `Sigue el ${fmtDMY(nuevaFecha)}: ${t}` : t;
       const necesidades = tipo === "material" ? mats.flatMap((m) => {
@@ -6012,7 +6012,7 @@ function RegistrarAvance({ item, data, acciones, stock, supervisor, onFinalizada
       }
       // Planificar antes de agendar: la orden no cambia de estado ni de fecha
       await acciones.updateActividad(item, soloPlanificar ? {} : patch, {
-        comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo, momento: ["avance", "continua", "espera"].includes(tipo) ? (mom || undefined) : undefined,
+        comentario: cuerpo ? { texto: cuerpo, etiqueta: tipo === "material" ? "" : tipo, momento: ["avance", "continua", "espera"].includes(tipo) ? (mom || undefined) : undefined,
           minutos: ["avance", "continua"].includes(tipo) ? minutosTrab : 0 } : null, necesidades, ...conc,
       });
       if (soloPlanificar) { limpiar(""); onFinalizada?.(); return; }
@@ -6452,11 +6452,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
         /* Si se corrige la fecha de reporte, la línea "Solicitud creada" de la bitácora
            se mueve a esa fecha para que la línea de tiempo coincida. */
         if (fecha && hora && (fecha !== item.fecha || hora !== item.hora)) {
-          const nueva = `${fecha.slice(8, 10)}/${fecha.slice(5, 7)}/${fecha.slice(0, 4)} ${hora}`;
-          const ent = leerRegistro(item.observaciones);
-          if (ent.some((x) => !x.anterior && /^Solicitud creada/.test(x.texto))) {
-            patch.observaciones = textoRegistro(ent.map((x) => (!x.anterior && /^Solicitud creada/.test(x.texto) ? { ...x, fecha: nueva } : x)));
-          }
+          patch.observaciones = moverCreacion(item.observaciones, fecha, hora);
         }
       }
       patch.fechaCompletada = fCompl;
@@ -6854,7 +6850,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
               así no se vuelve a sellar el cierre ni cambian las fechas. */}
           <ConsumoStock item={item} stockSede={stockSede}
             onRegistrar={registrarConsumo} onQuitar={quitarConsumo}
-            readOnly={item.estado === "completada" && !corrige} soloLista={!corrige} />
+            readOnly={item.estado === "completada" && !corrige} soloLista={!corrige} sinValores={!esSupervisor} />
           {(esPrev || esCorr) && (
             <Field label="Servicios externos">
               <ServiciosOrden item={item} data={data} acciones={acciones} supervisor={esSupervisor} />
@@ -6880,8 +6876,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
-            <BotonHistorial item={item} data={data} />
+          <div className="flex items-center justify-end gap-2">
             {corrige && !confirmarBorrado && (
               <button onClick={() => setConfirmarBorrado(true)}
                 className="text-[10px] font-semibold" style={{ color: COLORS.rojo }}>
@@ -7060,18 +7055,15 @@ function VistaTecnico({ data, persist, persistYa, user, onLogout, ultimaSync }) 
   };
 
   const crearHallazgo = async (form) => {
-    const now = new Date();
-        const nueva = {
+    const nueva = {
       id: uid("sol"), codigo: "",
       sedeId: form.sedeId, faseId: form.faseId, activoId: form.activoId,
       descripcion: form.descripcion, criticidad: form.criticidad || "",
-      solicitanteId: form.solicitanteId || user.id, fecha: fmtDate(now), hora: fmtHora(now),
+      solicitanteId: form.solicitanteId || user.id, ...altaNovedad(form, user, data.usuarios),
       // El técnico de la sede queda asignado desde el reporte; sin fecha aún
       estado: "pendiente",
       tecnicoId: form.area ? "" : (tecnicosDeSede(data.usuarios, form.sedeId)[0]?.id || ""),
       fechaProgramada: "", fechaCompletada: "",
-      observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
-        ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
       foto: "", ...patchFotosSolicitud(form.fotos || []), resolucion: "",
       materiales: [], materialesEstado: "", consumos: [], reprogramaciones: [],
       calificacion: 0, comentarioCalif: "",
@@ -7975,6 +7967,58 @@ function cargaTexto(min) {
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
+/* En espera con la fecha ya vencida (o de hoy): no es carga de ese día. Sale del calendario y se ve en "En espera";
+   si tiene una fecha futura, se mantiene en el calendario. */
+const esperaSinFecha = (a) => a.tipo !== "servicio" && a.estado === "espera" && (a.fechaProgramada || "") <= fmtDate(new Date());
+
+/* Desde cuándo está en espera: el último cambio a ese estado; sin él, la última anotación de la bitácora. */
+function diasEnEspera(o) {
+  const cambio = (o.log || []).filter((l) => l.titulo === "Estado" && String(l.detalle || "").endsWith(`→ ${ESTADOS.espera.label}`)).pop();
+  const ult = leerRegistro(o.observaciones).filter((e) => e.fecha).map(claveRegistro).sort().pop();
+  const desde = (cambio?.sello || ult || o.fechaProgramada || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(desde)) return null;
+  return Math.max(0, Math.round((new Date(`${fmtDate(new Date())}T00:00:00`) - new Date(`${desde}T00:00:00`)) / 86400000));
+}
+
+/* Órdenes en espera de las sedes visibles, de la que más lleva a la más reciente. */
+function ListaEnEspera({ data, sedes, fCrit, onEditar, ocultarCosto }) {
+  const [abierta, setAbierta] = useState(false);
+  const ids = sedes.map((s) => s.id);
+  const items = [
+    ...(data.ordenes || []).map((o) => ({ ...o, tipo: "preventivo" })),
+    ...(data.solicitudes || []).filter((s) => !esInfra(s)).map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion })),
+  ].filter((o) => o.estado === "espera" && ids.includes(o.sedeId) && pasaCriticidad(fCrit)(o))
+    .map((o) => ({ o, dias: diasEnEspera(o) })).sort((a, b) => (b.dias ?? 0) - (a.dias ?? 0));
+  if (!items.length) return null;
+  const hoy = fmtDate(new Date());
+  return (
+    <div className="mt-2 border rounded-md overflow-hidden" style={{ ...cardStyle, borderLeft: `3px solid ${COLORS.ambar}` }}>
+      <button type="button" onClick={() => setAbierta(!abierta)} aria-expanded={abierta}
+        className="w-full flex items-center gap-1.5 px-1.5 py-1" style={{ background: abierta ? COLORS.cream : "white" }}>
+        {abierta ? <ChevronDown size={12} color={COLORS.slate} /> : <ChevronRight size={12} color={COLORS.slate} />}
+        <span className="text-[11px] font-bold flex-1 text-left" style={cChar}>En espera</span>
+        <Chip color={COLORS.ambar}>{items.length}</Chip>
+      </button>
+      {abierta && items.map(({ o, dias }) => (
+        <div key={o.id} className="flex items-start gap-1 px-1.5 py-1" style={{ borderTop: `1px solid ${COLORS.line}` }}>
+          <button type="button" disabled={!onEditar} onClick={() => onEditar?.(o)} className="flex-1 min-w-0 text-left text-[10px] leading-tight">
+            <span className="flex items-center gap-1 flex-wrap">
+              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: sedeColor(data.sedes, o.sedeId) }} />
+              <b style={cChar}>{o.codigo}</b>
+              <span className="font-semibold" style={{ color: o.motivoEspera === "material listo" ? COLORS.verde : COLORS.ambar }}>{o.motivoEspera || "sin motivo"}</span>
+              {dias != null && <span style={cSlate}>· {dias === 0 ? "hoy" : `${dias} día${dias === 1 ? "" : "s"}`}</span>}
+              {(o.fechaProgramada || "") > hoy && <span style={cSlate}>· sigue el {fmtDMY(o.fechaProgramada)}</span>}
+            </span>
+            <span className="block break-words" style={cChar}>{o.tarea}</span>
+            <span className="block text-[9px]" style={cSlate}>{sedeNombre(data.sedes, o.sedeId)}</span>
+          </button>
+          <BotonDetalle item={ocultarCosto ? { ...o, ocultarCosto: true } : o} size={12} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /* Calendario mensual de la agenda. Se puede acotar a un grupo de sedes
    (técnico) y preseleccionar un responsable para que vea primero lo suyo. */
 function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, verValor, fCrit = "todas", onFCrit, extraCabecera }) {
@@ -8031,7 +8075,7 @@ function Calendario({ data, sedes, tecnicoDefault, onEditar, ocultarCosto, verVa
 
   const porFecha = useMemo(() => {
     const m = {};
-    filtrada.forEach((a) => { if (a.fechaProgramada) (m[a.fechaProgramada] = m[a.fechaProgramada] || []).push(a); });
+    filtrada.forEach((a) => { if (a.fechaProgramada && !esperaSinFecha(a)) (m[a.fechaProgramada] = m[a.fechaProgramada] || []).push(a); });
     return m;
   }, [filtrada]);
 
@@ -8238,11 +8282,12 @@ function PanelProgramacion({ data, sedes, pendientes, onActivar, onPlanificar, t
   const pendientesVista = pendientes.filter(pasaCriticidad(fCrit));
   return (
     <div className="mt-4 flex flex-col lg:flex-row gap-4">
-      <div className="w-full lg:w-1/3 xl:w-1/4">
+      <div className="w-full lg:w-1/3 xl:w-1/4 leading-tight">
         <SectionTitle count={pendientesVista.length}>Actividades por sede</SectionTitle>
-        <p className="text-[10px] mb-2" style={cSlate}>{nota}</p>
+        <p className="text-[9px] leading-tight mb-1.5" style={cSlate}>{nota}</p>
         <ArbolPendientes sedes={sedes} todosLosSedes={data.sedes} usuarios={data.usuarios}
           pendientes={pendientesVista} onActivar={onActivar} onPlanificar={onPlanificar} ocultarCosto={ocultarCosto} />
+        <ListaEnEspera data={data} sedes={sedes} fCrit={fCrit} onEditar={onEditar} ocultarCosto={ocultarCosto} />
       </div>
       <div className="w-full lg:w-2/3 xl:w-3/4">
         <SectionTitle>Calendario de programación</SectionTitle>
@@ -8362,19 +8407,15 @@ function useReportarNovedad(data, persistYa, user) {
      por radio o la detecta el propio supervisor en recorrido. Nace pendiente,
      igual que una solicitud del usuario, para que pase por Programación. */
   const crearCorrectivo = async (form) => {
-    const now = new Date();
-        const nueva = {
+    const nueva = {
       id: uid("sol"), codigo: "",
       sedeId: form.sedeId, faseId: form.faseId, activoId: form.activoId,
       descripcion: form.descripcion, criticidad: form.criticidad || "", area: form.area || "",
-      solicitanteId: form.solicitanteId || user.id,
-      fecha: fmtDate(now), hora: fmtHora(now),
+      solicitanteId: form.solicitanteId || user.id, ...altaNovedad(form, user, data.usuarios),
       // El técnico de la sede queda asignado desde el reporte; sin fecha aún
       estado: "pendiente",
       tecnicoId: form.area ? "" : (tecnicosDeSede(data.usuarios, form.sedeId)[0]?.id || ""),
       fechaProgramada: "", fechaCompletada: "",
-      observaciones: lineaRegistro(user?.nombre, form.solicitanteId && form.solicitanteId !== user?.id
-        ? `Solicitud creada a nombre de ${usuarioNombre(data.usuarios, form.solicitanteId)}` : "Solicitud creada"),
       foto: "", ...patchFotosSolicitud(form.fotos || []), resolucion: "",
       materiales: [], materialesEstado: "",
       consumos: [], reprogramaciones: [], calificacion: 0, comentarioCalif: "",
@@ -9308,15 +9349,15 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   // Tarjetas (multiselección: sin ninguna elegida se ve todo) y rango de fechas
   const [sedesSel, setSedesSel] = useState([]);
   const [tiposSel, setTiposSel] = useState([]);
-  const [soloInfra, setSoloInfra] = useState(false);          // tarjeta Infraestructura: solo lo que atiende infraestructura
   const [soloServicio, setSoloServicio] = useState(false);   // tarjeta Servicio: solo órdenes que llevan servicios
   const [desde, setDesde] = useState(mesIni);
   const [hasta, setHasta] = useState(mesFin);
   const [conAbiertas, setConAbiertas] = useState(true);
   // Filtros de los encabezados. Listas: vacío = sin filtro; marcar varios valores los incluye
-  const [f, setF] = useState({ codigo: [], tipo: [], sede: [], texto: "", crit: [], prog: "", estado: [], valor: [], serv: [], calif: [] });
+  const [f, setF] = useState({ codigo: [], tipo: [], area: [], sede: [], texto: "", crit: [], prog: "", estado: [], valor: [], serv: [], calif: [] });
   const setFiltro = (p) => setF((x) => ({ ...x, ...p }));
   const [orden, setOrden] = useState({ col: "estado", asc: true });
+  const [marcadas, setMarcadas] = useState(() => new Set());
 
   // Ventanas y acciones
   const [abrir, setAbrir] = useState(() => {      // { id, tipo } de una orden; o la solicitud de un aviso push
@@ -9386,13 +9427,11 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const enFecha = filas.filter(pasaFecha);
   const pasaSedes = (r) => !sedesSel.length || sedesSel.includes(r.sedeId);
   const pasaTipos = (r) => !tiposSel.length || tiposSel.includes(r.tipo);
-  const pasaServ = (r) => (!soloServicio || (r.lineas || []).length > 0) && (!soloInfra || r.infra);
+  const pasaServ = (r) => !soloServicio || (r.lineas || []).length > 0;
   const resumen = (rows) => ({ n: rows.length, valor: rows.reduce((a, r) => a + r.valor, 0) });
   const porSede = (id) => resumen(enFecha.filter((r) => r.sedeId === id && pasaTipos(r) && pasaServ(r)));
   const porTipo = (id) => resumen(enFecha.filter((r) => r.tipo === id && pasaSedes(r) && pasaServ(r)));
   // Servicio es un adicional dentro de la orden: cuenta las órdenes que lo llevan y suma solo el valor de sus servicios
-  const conInfra = enFecha.filter((r) => r.infra && pasaSedes(r) && pasaTipos(r) && (!soloServicio || (r.lineas || []).length > 0));
-  const resumenInfra = { n: conInfra.length, valor: conInfra.reduce((a, r) => a + r.valor, 0) };
   const conServ = enFecha.filter((r) => pasaSedes(r) && pasaTipos(r) && (r.lineas || []).length > 0);
   const resumenServ = { n: conServ.length, valor: conServ.reduce((a, r) => a + (r.valorServ || 0), 0) };
   const alternar = (lista, setLista, id) => setLista(lista.includes(id) ? lista.filter((x) => x !== id) : [...lista, id]);
@@ -9402,7 +9441,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const txt = f.texto.trim().toLowerCase();
   const incluye = (vals, q) => vals.some((v) => String(v || "").toLowerCase().includes(q));
   const claves = {
-    codigo: (x) => x.codigo || "~", tipo: (x) => x.tipo, sede: (x) => sedeNombre(data.sedes, x.sedeId),
+    codigo: (x) => x.codigo || "~", tipo: (x) => x.tipo, area: (x) => (x.infra ? 0 : 1), sede: (x) => sedeNombre(data.sedes, x.sedeId),
     titulo: (x) => x.titulo.toLowerCase(), crit: (x) => -(CRITICIDAD[x.criticidad]?.nivel || 0),
     fProg: (x) => x.fProg || "9999", valor: (x) => x.valor, serv: (x) => (x.lineas || []).length,
     calif: (x) => (califEstado(x) === "pend" ? -1 : x.calif), tEst: (x) => x.tEst || 0, tReal: (x) => x.minutos || 0, mtta: (x) => x.mtta ?? 9e15, mttr: (x) => x.mttr ?? 9e15,
@@ -9412,12 +9451,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const califEstado = (r) => (r.tipo !== "correctivo" || r.estado !== "completada" ? "na" : r.calif > 0 ? String(r.calif) : "pend");
   // Valor de cada fila en las columnas con lista, y cómo se muestra
   const valorCol = {
-    codigo: (r) => r.codigo || "Sin código", tipo: (r) => r.tipo, sede: (r) => r.sedeId,
+    codigo: (r) => r.codigo || "Sin código", tipo: (r) => r.tipo, area: (r) => (r.infra ? "infra" : "mant"), sede: (r) => r.sedeId,
     crit: (r) => r.criticidad || "sin", estado: (r) => r.estado, valor: (r) => (r.valor > 0 ? money(r.valor) : "Sin valor"),
     serv: (r) => ((r.lineas || []).length ? "con" : "sin"), calif: califEstado,
   };
   const etiquetaCol = {
     tipo: (k) => TIPOS_ACTIVIDAD.find((t) => t.id === k)?.label || k,
+    area: (k) => (k === "infra" ? "Infraestructura" : "Mantenimiento"),
     sede: (k) => sedeNombre(data.sedes, k),
     crit: (k) => (k === "sin" ? "Sin definir" : CRITICIDAD[k]?.label || k),
     estado: (k) => (k === "__atrasada" ? "Atrasadas" : ESTADOS[k]?.label || k),
@@ -9443,16 +9483,28 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
     }
     return ops.sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true }));
   };
+  const porOrden = (a, b) => {
+    const k = claves[orden.col];
+    const va = k(a); const vb = k(b);
+    const r = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), "es");
+    return orden.asc ? r : -r;
+  };
   const visibles = baseTabla
-    .filter((r) => ["codigo", "tipo", "sede", "crit", "estado", "valor", "serv", "calif"].every((c) => enLista(c, r))
+    .filter((r) => ["codigo", "tipo", "area", "sede", "crit", "estado", "valor", "serv", "calif"].every((c) => enLista(c, r))
       && (!txt || incluye([r.titulo, r.detalle, r.ubicacion, r.responsable], txt))
       && (!f.prog || r.fProg === f.prog))
-    .sort((a, b) => {
-      const k = claves[orden.col];
-      const va = k(a); const vb = k(b);
-      const r = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), "es");
-      return orden.asc ? r : -r;
-    });
+    .sort(porOrden);
+  /* Marcadas para descargar: se conservan aunque cambien los filtros. Sin marcas se descarga todo lo filtrado. */
+  const idFila = (r) => `${r.tipo}:${r.key}`;
+  const descargables = visibles.filter((r) => r.raw);
+  const elegidas = marcadas.size ? filas.filter((r) => r.raw && marcadas.has(idFila(r))).sort(porOrden) : [];
+  const aDescargar = elegidas.length ? elegidas : descargables;
+  const todasMarcadas = descargables.length > 0 && descargables.every((r) => marcadas.has(idFila(r)));
+  const marcar = (rows, si) => setMarcadas((m) => {
+    const n = new Set(m);
+    rows.forEach((r) => (si ? n.add(idFila(r)) : n.delete(idFila(r))));
+    return n;
+  });
   const totalVisible = visibles.reduce((a, r) => a + r.valor, 0);
   const sinInfra = visibles.filter((r) => !r.infra);
   // Los promedios de mantenimiento no incluyen infraestructura; esta se muestra aparte
@@ -9473,17 +9525,17 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   /* ---- PDF de lo filtrado: primero la tabla con valores y total; luego cada orden con sus fotos ---- */
   const [descarga, setDescarga] = useState(null);   // "pdf" | "csv": diálogo para elegir secciones
   const descargarPDF = async (opc = {}) => {
-    const reales = visibles.filter((r) => r.raw);
+    const reales = aDescargar;
     if (!reales.length || pdf) return;
     setPdf("Preparando…");
     try {
       const items = reales.map((r) => ({ ...r.raw, tipo: r.tipo, tarea: r.titulo }));
       const valores = new Map(reales.map((r) => [r.id, r.valor]));
-      const filtros = [
+      const filtros = elegidas.length ? `Selección de ${elegidas.length} orden(es)` : [
         sedesSel.length ? sedesSel.map((id) => sedeNombre(data.sedes, id)).join(", ") : "Todas las sedes",
         tiposSel.length ? tiposSel.map((id) => TIPOS_ACTIVIDAD.find((t) => t.id === id)?.label).join(", ") : "Todos los tipos",
         soloServicio ? "Con servicio" : null,
-        soloInfra ? "Infraestructura" : null,
+        f.area.length ? f.area.map(etiquetaCol.area).join(", ") : null,
         desde || hasta ? `${desde ? fmtDMY(desde) : "…"} a ${hasta ? fmtDMY(hasta) : "…"}` : null,
       ].filter(Boolean).join(" · ");
       const html = construirReporteHTML(items, data, {
@@ -9531,12 +9583,12 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
 
   /* ---- Piezas de la tabla: letra y espacios compactos, columnas que se ajustan ---- */
   const COLUMNAS_TODAS = [
-    { id: "codigo", w: 78 }, { id: "tipo", w: 78 }, { id: "sede", w: 112 }, { id: "titulo", w: 250 }, { id: "crit", w: 74 },
+    { id: "sel", w: 24 }, { id: "codigo", w: 78 }, { id: "tipo", w: 78 }, { id: "area", w: 88 }, { id: "sede", w: 112 }, { id: "titulo", w: 250 }, { id: "crit", w: 74 },
     { id: "fProg", w: 88 }, { id: "estado", w: 100 }, { id: "serv", w: 70 },
     ...(verValor ? [{ id: "valor", w: 96 }] : []),
     { id: "calif", w: 96 }, ...(!esCliente ? [{ id: "tEst", w: 62 }, { id: "tReal", w: 62 }] : []), { id: "mtta", w: 72 }, { id: "mttr", w: 72 }, { id: "acc", w: 120 },
   ];
-  const ROTULO_COL = { tipo: "Tipo", sede: "Sede", titulo: "Descripción / Trabajo", crit: "Criticidad", fProg: "F. programada", estado: "Estado", serv: "Servicio",
+  const ROTULO_COL = { tipo: "Tipo", area: "Área", sede: "Sede", titulo: "Descripción / Trabajo", crit: "Criticidad", fProg: "F. programada", estado: "Estado", serv: "Servicio",
     valor: "Valor", calif: "Calificación", tEst: "T_Est (tiempo estimado)", tReal: "T_Real (tiempo trabajado)", mtta: "MTTA", mttr: "MTTR" };
   // Columnas que se ocultan a gusto de cada usuario (se recuerdan en este navegador)
   const llaveOcultas = `columnas-ocultas:actividades-${rol}`;
@@ -9589,6 +9641,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
   const ordenAbierta = abrir && (abrir.tipo === "preventivo" ? data.ordenes : data.solicitudes).find((x) => x.id === abrir.id);
   const solVista = verSol && (data.solicitudes || []).find((x) => x.id === verSol);
   const nCols = COLUMNAS.length;
+  const nOcultables = COLUMNAS_TODAS.filter((c) => ROTULO_COL[c.id]).length;
   const grupo = "flex gap-1.5 flex-wrap items-stretch w-full sm:w-auto pb-2 sm:pb-0 sm:pr-3 sm:mr-3 border-b sm:border-b-0 sm:border-r";
 
   return (
@@ -9598,25 +9651,25 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {esCliente ? "Tus solicitudes en una sola tabla. " : "Preventivos y correctivos en una sola tabla; el servicio es un adicional dentro de la orden. "}
           Elige tarjetas para acotar por sede, tipo y fechas, y filtra desde cada encabezado.
         </p>
-        <button type="button" onClick={() => setDescarga("pdf")} disabled={!visibles.some((r) => r.raw) || !!pdf}
+        <button type="button" onClick={() => setDescarga("pdf")} disabled={!aDescargar.length || !!pdf}
           className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
           style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-          <Download size={13} /> {pdf || `Descargar PDF (${visibles.filter((r) => r.raw).length})`}
+          <Download size={13} /> {pdf || `Descargar PDF (${aDescargar.length})`}
         </button>
         <button type="button" onClick={() => setDescarga("csv")}
-          disabled={!visibles.some((r) => r.raw)}
+          disabled={!aDescargar.length}
           className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border bg-white disabled:opacity-50"
           style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-          <FileText size={13} /> Excel (CSV)
+          <FileText size={13} /> Excel ({aDescargar.length})
         </button>
         {descarga && (
-          <ModalDescarga formato={descarga} contar={visibles.filter((r) => r.raw).length}
+          <ModalDescarga formato={descarga} contar={aDescargar.length}
             titulo={descarga === "pdf" ? "Descargar PDF" : "Descargar Excel (CSV)"}
             onClose={() => setDescarga(null)}
             onConfirm={(opc) => {
               const f = descarga; setDescarga(null);
               if (f === "pdf") descargarPDF(opc);
-              else exportarActividadesCSV(visibles.filter((r) => r.raw), data, { conValores: verValor, secciones: opc, omitirVacias: !!opc.omitirVacias });
+              else exportarActividadesCSV(aDescargar, data, { conValores: verValor, secciones: opc, omitirVacias: !!opc.omitirVacias });
             }} />
         )}
         {(esAdmin || onReportar) && (
@@ -9652,8 +9705,6 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           })}
           {tarjeta({ clave: "servicio", activa: soloServicio, color: TIPO_SERVICIO_COLOR, titulo: "Servicio", n: resumenServ.n, valor: resumenServ.valor,
             onClick: () => setSoloServicio(!soloServicio) })}
-          {resumenInfra.n > 0 || soloInfra ? tarjeta({ clave: "infra", activa: soloInfra, color: "#7B5EA7", titulo: "Infraestructura", n: resumenInfra.n, valor: resumenInfra.valor,
-            onClick: () => setSoloInfra(!soloInfra) }) : null}
         </div>
         <div className={`${grupo} items-center`} style={bLine}>
           <div className="rounded-md px-2 py-1 border bg-white flex flex-col gap-0.5" style={{ borderColor: COLORS.line }}>
@@ -9682,12 +9733,18 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
       )}
 
       <div className="flex items-center justify-end gap-3 -mb-1">
+        {elegidas.length > 0 && (
+          <span className="text-[10px] font-semibold mr-auto" style={cChar}>
+            {elegidas.length} marcada(s) para descargar{" "}
+            <button type="button" onClick={() => setMarcadas(new Set())} className="ml-1 font-semibold" style={cOrange}>Quitar marcas</button>
+          </span>
+        )}
         {pendCalif > 0 && <span className="text-[10px]" style={cSlate}>{pendCalif} pendiente(s) de calificar</span>}
         <button type="button" onClick={restablecer} className="text-[10px] font-semibold" style={cSlate} title="Volver al ancho original de las columnas">Restablecer columnas</button>
         <div className="relative">
           <button type="button" onClick={() => setMenuCols((v) => !v)} aria-expanded={menuCols}
             className="flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-md border bg-white" style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
-            <Columns3 size={11} /> Columnas{ocultas.length ? ` (${COLUMNAS_TODAS.length - 2 - ocultas.filter((id) => COLUMNAS_TODAS.some((c) => c.id === id)).length}/${COLUMNAS_TODAS.length - 2})` : ""}
+            <Columns3 size={11} /> Columnas{ocultas.length ? ` (${nOcultables - ocultas.filter((id) => COLUMNAS_TODAS.some((c) => c.id === id)).length}/${nOcultables})` : ""}
           </button>
           {menuCols && (
             <div className="absolute right-0 z-30 mt-1 w-56 rounded-md border bg-white shadow-lg p-2 space-y-0.5" style={{ borderColor: COLORS.line }}>
@@ -9709,8 +9766,13 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           <colgroup>{COLUMNAS.map((c) => <col key={c.id} style={{ width: anchos[c.id] || c.w }} />)}</colgroup>
           <thead>
             <tr style={{ background: COLORS.cream }}>
+              <th className="px-1.5 py-1 text-left">
+                <input type="checkbox" checked={todasMarcadas} disabled={!descargables.length} onChange={(e) => marcar(descargables, e.target.checked)}
+                  aria-label="Marcar todo lo filtrado para descargar" title="Marcar todo lo filtrado para descargar" className="w-3 h-3 align-middle" />
+              </th>
               {cab("codigo", "Código", filtroLista("codigo", "Código"))}
               {cab("tipo", "Tipo", filtroLista("tipo", "Tipo"))}
+              {cab("area", "Área", filtroLista("area", "Área"))}
               {cab("sede", "Sede", filtroLista("sede", "Sede"))}
               {cab("titulo", "Descripción / Trabajo", <FiltroColumna tipo="texto" titulo="Descripción / Trabajo" valor={f.texto} onChange={(v) => setFiltro({ texto: v })} />)}
               {cab("crit", "Criticidad", filtroLista("crit", "Criticidad"))}
@@ -9735,13 +9797,19 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
               const ce = califEstado(r);
               return (
                 <tr key={`${r.tipo}:${r.key}`} style={{ borderTop: `1px solid ${COLORS.line}`, background: atrasada(r) ? `${COLORS.rojo}08` : "white" }}>
+                  <td className={td}>
+                    {r.raw && <input type="checkbox" checked={marcadas.has(idFila(r))} onChange={(e) => marcar([r], e.target.checked)}
+                      aria-label={`Marcar ${r.codigo || r.titulo} para descargar`} className="w-3 h-3 align-middle" />}
+                  </td>
                   <td className={`${td} font-bold break-words`} style={cChar}>
                     {r.codigo || <span style={cSlate}>—</span>}
                     {r.origenCodigo && <span className="block text-[7.2px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
-                    {r.infra && <span className="block text-[7.2px] font-semibold" style={{ color: "#7B5EA7" }}>Infraestructura</span>}
                   </td>
                   {mostrar("tipo") && (
                     <td className={td}>{mini(<TipoChip tipo={r.tipo} />)}</td>
+                  )}
+                  {mostrar("area") && (
+                    <td className={`${td} break-words`} style={r.infra ? { color: "#7B5EA7", fontWeight: 600 } : cSlate}>{r.infra ? "Infraestructura" : "Mantenimiento"}</td>
                   )}
                   {mostrar("sede") && (
                     <td className={`${td} break-words`} style={cChar}>
@@ -9841,7 +9909,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
           {visibles.length > 0 && (
             <tfoot>
               <tr style={{ borderTop: `2px solid ${COLORS.line}`, background: COLORS.cream }}>
-                <td colSpan={Math.max(1, COLUMNAS.filter((c) => ["codigo", "tipo", "sede", "titulo", "crit", "fProg", "estado", "serv"].includes(c.id)).length)} className="px-1.5 py-1 text-[8.8px] font-semibold" style={cChar}>
+                <td colSpan={Math.max(1, COLUMNAS.filter((c) => ["sel", "codigo", "tipo", "area", "sede", "titulo", "crit", "fProg", "estado", "serv"].includes(c.id)).length)} className="px-1.5 py-1 text-[8.8px] font-semibold" style={cChar}>
                   {visibles.length} actividad(es)
                   {visibles.some(atrasada) ? ` · ${visibles.filter(atrasada).length} atrasada(s)` : ""}
                 </td>
@@ -11221,8 +11289,8 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
     editarFila(g, (n, i) => ({ ...n, extraCompra: i === 0 ? extra : 0 }));
   };
 
-  /* Cambia el estado de todos los pedidos de la fila y lo anota en cada
-     orden. La orden no cambia de estado: solo queda informada. La cantidad y
+  /* Cambia el estado de todos los pedidos de la fila. La orden no cambia de
+     estado: el pedido se ve actualizado en sus materiales. La cantidad y
      el valor de la compra se reparten entre los pedidos según lo que pidió
      cada uno. Al entregar, el material entra una sola vez a la bodega de la
      sede (a un artículo existente o como uno nuevo) y los pedidos quedan
@@ -11241,13 +11309,6 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
       return [r.n.id, e];
     }));
     const ids = new Set(reparto.keys());
-    const otras = g.filas.length > 1 ? ` (compra conjunta de ${g.filas.length} pedidos: ${[...new Set(g.filas.map((r) => r.orden.codigo))].join(", ")})` : "";
-    const linea = (n) => {
-      const e = reparto.get(n.id);
-      const detalle = estado === "comprado" && e.valorCompra ? ` · ${money(e.valorCompra)}`
-        : ingreso ? ` · ingresó a bodega como “${ingreso.nombre}”` : "";
-      return lineaRegistro(user?.nombre, `${ESTADOS_NECESIDAD[estado].label}: ${textoNecesidad({ ...n, ...e })}${detalle}${otras}`, "compra");
-    };
     persist((d) => {
       const out = { ...d };
       new Set(g.filas.map((r) => r.col)).forEach((col) => {
@@ -11260,7 +11321,6 @@ function PendientesCompra({ data, persist, sedes, editable, user }) {
               ...n, ...reparto.get(n.id), estado, fechaEstado: fmtDate(ahora), horaEstado: fmtHora(ahora), actualizadoPor: user?.id || "",
               ...(ingreso ? { stockId, nombreBodega: ingreso.nombre, ingresoNuevo: !ingreso.stockId, ingresoId } : {}),
             })),
-            observaciones: conRegistro(o.observaciones, mias.map(linea)),
             // Llegó (o se canceló) lo último que faltaba: la etiqueta avisa que ya se puede seguir
             ...(o.estado === "espera" && o.motivoEspera === "material" && ["entregado", "cancelado"].includes(estado)
               && !o.necesidades.some((n) => !ids.has(n.id) && ["pendiente", "comprado"].includes(n.estado))
@@ -12135,7 +12195,7 @@ function exportarActividadesCSV(filas, data, { conValores = true, secciones = SE
     { t: "MTTA (h)", v: (r) => horas(r.mtta) },
     { t: "MTTR (h)", v: (r) => horas(r.mttr) },
     { t: "Tiempo trabajado (min)", v: (r) => r.minutos || "" },
-    { t: "Observaciones", sec: "bitacora", opc: true, v: (r) => r.raw?.observaciones || "" },
+    { t: "Observaciones", sec: "bitacora", opc: true, v: (r) => registroVisible(r.raw?.observaciones) },
     { t: "Resolucion", sec: "bitacora", opc: true, v: (r) => resolucionDe(r.raw || {}) },
   ].filter((c) => !c.sec || secciones[c.sec]);
   const esc = (v) => {
