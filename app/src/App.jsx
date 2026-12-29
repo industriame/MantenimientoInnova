@@ -7980,42 +7980,72 @@ function diasEnEspera(o) {
   return Math.max(0, Math.round((new Date(`${fmtDate(new Date())}T00:00:00`) - new Date(`${desde}T00:00:00`)) / 86400000));
 }
 
-/* Órdenes en espera de las sedes visibles, de la que más lleva a la más reciente. */
-function ListaEnEspera({ data, sedes, fCrit, onEditar, ocultarCosto }) {
-  const [abierta, setAbierta] = useState(false);
-  const ids = sedes.map((s) => s.id);
-  const items = [
-    ...(data.ordenes || []).map((o) => ({ ...o, tipo: "preventivo" })),
-    ...(data.solicitudes || []).filter((s) => !esInfra(s)).map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion })),
-  ].filter((o) => o.estado === "espera" && ids.includes(o.sedeId) && pasaCriticidad(fCrit)(o))
-    .map((o) => ({ o, dias: diasEnEspera(o) })).sort((a, b) => (b.dias ?? 0) - (a.dias ?? 0));
+/* Árbol por sede para las órdenes que no están en el ciclo de programación (en espera e infraestructura).
+   items: [{ o, dias, nota }] ya ordenados. */
+function ArbolPorSede({ titulo, color, items, sedes, todosLosSedes, onEditar, ocultarCosto }) {
+  const [abiertas, setAbiertas] = useState({});
   if (!items.length) return null;
   const hoy = fmtDate(new Date());
   return (
-    <div className="mt-2 border rounded-md overflow-hidden" style={{ ...cardStyle, borderLeft: `3px solid ${COLORS.ambar}` }}>
-      <button type="button" onClick={() => setAbierta(!abierta)} aria-expanded={abierta}
-        className="w-full flex items-center gap-1.5 px-1.5 py-1" style={{ background: abierta ? COLORS.cream : "white" }}>
-        {abierta ? <ChevronDown size={12} color={COLORS.slate} /> : <ChevronRight size={12} color={COLORS.slate} />}
-        <span className="text-[11px] font-bold flex-1 text-left" style={cChar}>En espera</span>
-        <Chip color={COLORS.ambar}>{items.length}</Chip>
-      </button>
-      {abierta && items.map(({ o, dias }) => (
-        <div key={o.id} className="flex items-start gap-1 px-1.5 py-1" style={{ borderTop: `1px solid ${COLORS.line}` }}>
-          <button type="button" disabled={!onEditar} onClick={() => onEditar?.(o)} className="flex-1 min-w-0 text-left text-[10px] leading-tight">
-            <span className="flex items-center gap-1 flex-wrap">
-              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: sedeColor(data.sedes, o.sedeId) }} />
-              <b style={cChar}>{o.codigo}</b>
-              <span className="font-semibold" style={{ color: o.motivoEspera === "material listo" ? COLORS.verde : COLORS.ambar }}>{o.motivoEspera || "sin motivo"}</span>
-              {dias != null && <span style={cSlate}>· {dias === 0 ? "hoy" : `${dias} día${dias === 1 ? "" : "s"}`}</span>}
-              {(o.fechaProgramada || "") > hoy && <span style={cSlate}>· sigue el {fmtDMY(o.fechaProgramada)}</span>}
-            </span>
-            <span className="block break-words" style={cChar}>{o.tarea}</span>
-            <span className="block text-[9px]" style={cSlate}>{sedeNombre(data.sedes, o.sedeId)}</span>
-          </button>
-          <BotonDetalle item={ocultarCosto ? { ...o, ocultarCosto: true } : o} size={12} />
-        </div>
-      ))}
-    </div>
+    <>
+      <SectionTitle count={items.length}>{titulo}</SectionTitle>
+      <div className="space-y-1">
+        {sedes.map((sede) => {
+          const propias = items.filter((i) => i.o.sedeId === sede.id);
+          if (!propias.length) return null;
+          const abierta = !!abiertas[sede.id];
+          return (
+            <div key={sede.id} className="border rounded-md overflow-hidden" style={cardStyle}>
+              <button type="button" onClick={() => setAbiertas((a) => ({ ...a, [sede.id]: !abierta }))} aria-expanded={abierta}
+                className="w-full flex items-center gap-1.5 px-1.5 py-1" style={{ background: abierta ? COLORS.cream : "white" }}>
+                {abierta ? <ChevronDown size={12} color={COLORS.charcoal} /> : <ChevronRight size={12} color={COLORS.charcoal} />}
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: sedeColor(todosLosSedes, sede.id) }} />
+                <span className="text-[11px] font-bold flex-1 text-left truncate" style={cChar}>{sede.nombre}</span>
+                <Chip color={color}>{propias.length}</Chip>
+              </button>
+              {abierta && propias.map(({ o, dias, nota }) => (
+                <div key={o.id} className="flex items-start gap-1 px-1.5 py-1" style={{ borderTop: `1px solid ${COLORS.line}`, borderLeft: `3px solid ${color}` }}>
+                  <button type="button" disabled={!onEditar} onClick={() => onEditar?.(o)} className="flex-1 min-w-0 text-left text-[10px] leading-tight">
+                    <span className="flex items-center gap-1 flex-wrap">
+                      <b style={cChar}>{o.codigo}</b>
+                      {nota && <span className="font-semibold" style={{ color: nota === "material listo" ? COLORS.verde : color }}>{nota}</span>}
+                      {dias != null && <span style={cSlate}>· {dias === 0 ? "hoy" : `${dias} día${dias === 1 ? "" : "s"}`}</span>}
+                      {o.estado === "espera" && (o.fechaProgramada || "") > hoy && <span style={cSlate}>· sigue el {fmtDMY(o.fechaProgramada)}</span>}
+                    </span>
+                    <span className="block break-words" style={cChar}>{o.tarea}</span>
+                  </button>
+                  <BotonDetalle item={ocultarCosto ? { ...o, ocultarCosto: true } : o} size={12} />
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/* Los dos bloques bajo Pendientes: En espera e Infraestructura (abiertas; lo de infraestructura solo sale ahí). */
+function BloquesFueraDeCiclo({ data, sedes, fCrit, onEditar, ocultarCosto }) {
+  const ids = sedes.map((s) => s.id);
+  const visible = (o) => ids.includes(o.sedeId) && pasaCriticidad(fCrit)(o);
+  const correctivos = (data.solicitudes || []).map((s) => ({ ...s, tipo: "correctivo", tarea: s.descripcion })).filter(visible);
+  const masAntiguas = (a, b) => (b.dias ?? 0) - (a.dias ?? 0);
+  const enEspera = [
+    ...(data.ordenes || []).map((o) => ({ ...o, tipo: "preventivo" })).filter(visible),
+    ...correctivos.filter((o) => !esInfra(o)),
+  ].filter((o) => o.estado === "espera")
+    .map((o) => ({ o, dias: diasEnEspera(o), nota: o.motivoEspera || "sin motivo" })).sort(masAntiguas);
+  const hoy = new Date(`${fmtDate(new Date())}T00:00:00`);
+  const infra = correctivos.filter((o) => esInfra(o) && !ESTADOS_CERRADOS.includes(o.estado))
+    .map((o) => ({ o, dias: o.fecha ? Math.max(0, Math.round((hoy - new Date(`${o.fecha}T00:00:00`)) / 86400000)) : null }))
+    .sort(masAntiguas);
+  const comun = { sedes, todosLosSedes: data.sedes, onEditar, ocultarCosto };
+  return (
+    <>
+      <ArbolPorSede titulo="En espera" color={COLORS.ambar} items={enEspera} {...comun} />
+      <ArbolPorSede titulo="Infraestructura" color="#7B5EA7" items={infra} {...comun} />
+    </>
   );
 }
 
@@ -8283,11 +8313,11 @@ function PanelProgramacion({ data, sedes, pendientes, onActivar, onPlanificar, t
   return (
     <div className="mt-4 flex flex-col lg:flex-row gap-4">
       <div className="w-full lg:w-1/3 xl:w-1/4 leading-tight">
-        <SectionTitle count={pendientesVista.length}>Actividades por sede</SectionTitle>
+        <SectionTitle count={pendientesVista.length}>Pendientes</SectionTitle>
         <p className="text-[9px] leading-tight mb-1.5" style={cSlate}>{nota}</p>
         <ArbolPendientes sedes={sedes} todosLosSedes={data.sedes} usuarios={data.usuarios}
           pendientes={pendientesVista} onActivar={onActivar} onPlanificar={onPlanificar} ocultarCosto={ocultarCosto} />
-        <ListaEnEspera data={data} sedes={sedes} fCrit={fCrit} onEditar={onEditar} ocultarCosto={ocultarCosto} />
+        <BloquesFueraDeCiclo data={data} sedes={sedes} fCrit={fCrit} onEditar={onEditar} ocultarCosto={ocultarCosto} />
       </div>
       <div className="w-full lg:w-2/3 xl:w-3/4">
         <SectionTitle>Calendario de programación</SectionTitle>
