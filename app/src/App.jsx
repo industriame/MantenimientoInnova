@@ -2617,7 +2617,7 @@ function FotoUploader({ foto, onChange, readOnly, label = "Foto", carpeta = "gen
   );
 }
 
-/* ---------- Informes adjuntos (PDF) ---------- */
+/* ---------- Archivos adjuntos (PDF) ---------- */
 const PDF_MAX = 10 * 1024 * 1024;      // lo que admite el almacenamiento
 const PDF_ORIGEN_MAX = 80 * 1024 * 1024; // más que esto no lo aguanta un celular
 
@@ -2685,13 +2685,13 @@ function AdjuntosPDF({ item, usuarios, onChange, usuario, todos }) {
   };
 
   return (
-    <Field label={lista.length > 1 ? `Informes adjuntos (${lista.length})` : "Informes adjuntos"}>
+    <Field label={lista.length > 1 ? `Archivos (${lista.length})` : "Archivos"}>
       <div className="space-y-1">
         {lista.map((a) => (
           <div key={a.id} className="flex items-center gap-2 border rounded-md px-2 py-1.5 bg-white" style={bLine}>
             <FileText size={16} color={COLORS.rojo} className="shrink-0" />
             <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 min-w-0 text-left">
-              <span className="block text-xs font-semibold break-words underline" style={cChar}>{a.nombre || "Informe.pdf"}</span>
+              <span className="block text-xs font-semibold break-words underline" style={cChar}>{a.nombre || "Archivo.pdf"}</span>
               <span className="block text-[9px]" style={cSlate}>
                 {[a.bytes ? pesoTexto(a.bytes) : "", a.usuarioId ? usuarioNombre(usuarios, a.usuarioId) : "", a.sello].filter(Boolean).join(" · ")}
               </span>
@@ -12373,7 +12373,7 @@ function exportarActividadesCSV(filas, data, { conValores = true, secciones = SE
     { t: "Tiempo trabajado (min)", v: (r) => r.minutos || "" },
     { t: "Observaciones", sec: "bitacora", opc: true, v: (r) => registroVisible(r.raw?.observaciones) },
     { t: "Resolucion", sec: "bitacora", opc: true, v: (r) => resolucionDe(r.raw || {}) },
-    { t: "Informes adjuntos", opc: true, v: (r) => adjuntosDe(r.raw).map((a) => a.url).join(" ") },
+    { t: "Archivos", opc: true, v: (r) => adjuntosDe(r.raw).map((a) => a.url).join(" ") },
   ].filter((c) => !c.sec || secciones[c.sec]);
   const esc = (v) => {
     const t = String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
@@ -12381,7 +12381,7 @@ function exportarActividadesCSV(filas, data, { conValores = true, secciones = SE
   };
   const valores = filas.map((r) => columnas.map((c) => c.v(r)));
   // Sin contenido en ninguna fila: la columna opcional se quita
-  const cols = columnas.map((c, k) => (!((omitirVacias || c.t === "Informes adjuntos") && c.opc && valores.every((fila) => !String(fila[k] ?? "").trim()))));
+  const cols = columnas.map((c, k) => (!((omitirVacias || c.t === "Archivos") && c.opc && valores.every((fila) => !String(fila[k] ?? "").trim()))));
   const cab = columnas.filter((_, k) => cols[k]).map((c) => esc(c.t)).join(",");
   const filasCsv = valores.map((fila) => fila.filter((_, k) => cols[k]).map(esc).join(","));
 
@@ -13413,7 +13413,7 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, 
             ${minutosTrabajadosDe(a) > 0 && !sinTiempo ? `<div><span>Tiempo trabajado:</span> ${esc(fmtMin(minutosTrabajadosDe(a)))}</div>` : ""}
           </div>
           ${verBit ? `<div class="box"><h4>Bitácora trabajos</h4>${registro || '<p class="vacio">Sin anotaciones</p>'}</div>` : ""}
-          ${adjuntosDe(a).length ? `<div class="box"><h4>Informes adjuntos</h4>${adjuntosDe(a).map((x) => `<a class="adj" href="${esc(x.url).replace(/"/g, "&quot;")}">${esc(x.nombre || "Informe.pdf")}</a>`).join("")}</div>` : ""}
+          ${adjuntosDe(a).length ? `<div class="box"><h4>Archivos</h4>${adjuntosDe(a).map((x) => `<a class="adj" href="${esc(x.url).replace(/"/g, "&quot;")}">${esc(x.nombre || "Archivo.pdf")}</a>`).join("")}</div>` : ""}
           ${verMat ? `<div class="box"><h4 class="mat-h"><span>Materiales / servicios</span>${sinValores ? "" : `<span>Total: ${money(costo)}</span>`}</h4>
             ${mat.length ? `<table class="mat"><tbody>${mat.map(([n, c, v]) => `<tr><td>${esc(n)}</td><td class="c">${esc(c)}</td>${sinValores ? "" : `<td class="r">${esc(dinero(v))}</td>`}</tr>`).join("")}</tbody></table>` : '<p class="vacio">Sin materiales ni servicios</p>'}</div>` : ""}
         </div>
