@@ -17,7 +17,7 @@ import {
   QrCode, Wrench, ClipboardList, BarChart3, Plus, X, ChevronRight, ChevronDown,
   ChevronLeft, ChevronUp, AlertTriangle, CheckCircle2, Clock, DollarSign, Building2, Layers,
   Users, ShieldCheck, ArrowLeft, Download, Send, Trash2, Pencil, CalendarDays,
-  Filter, KeyRound, Eye, EyeOff, Camera, LogOut, TrendingUp, Wallet, Star, Info, RefreshCw, FileText, Search, Bell, ShoppingCart, Columns3
+  Filter, KeyRound, Eye, EyeOff, Camera, LogOut, TrendingUp, Wallet, Star, Info, RefreshCw, FileText, Search, Bell, ShoppingCart, Columns3, Paperclip
 } from "lucide-react";
 import {
   BarChart, Bar, LineChart, Line, ReferenceLine, XAxis, YAxis, CartesianGrid,
@@ -2617,6 +2617,113 @@ function FotoUploader({ foto, onChange, readOnly, label = "Foto", carpeta = "gen
   );
 }
 
+/* ---------- Informes adjuntos (PDF) ---------- */
+const PDF_MAX = 10 * 1024 * 1024;      // lo que admite el almacenamiento
+const PDF_ORIGEN_MAX = 80 * 1024 * 1024; // más que esto no lo aguanta un celular
+
+const pesoTexto = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((b || 0) / 1024))} KB`);
+const adjuntosDe = (item) => (Array.isArray(item?.adjuntos) ? item.adjuntos.filter((a) => a?.url) : []);
+
+/* Marca de que la actividad tiene informes: clip y cantidad. */
+function Clip({ item }) {
+  const n = adjuntosDe(item).length;
+  if (!n) return null;
+  const texto = `${n} archivo${n === 1 ? "" : "s"} adjunto${n === 1 ? "" : "s"}`;
+  return (
+    <span className="inline-flex items-center gap-0.5 text-[9px] font-bold align-middle shrink-0" style={cOrange} title={texto} aria-label={texto}>
+      <Paperclip size={11} />{n}
+    </span>
+  );
+}
+
+/* Lista de PDF de la actividad. Sin onChange es de solo lectura; "todos" permite
+   quitar los de cualquiera (supervisor), si no, solo los propios. */
+function AdjuntosPDF({ item, usuarios, onChange, usuario, todos }) {
+  const inputRef = useRef(null);
+  const [estado, setEstado] = useState("");
+  const [aviso, setAviso] = useState("");
+  const [error, setError] = useState("");
+  const lista = adjuntosDe(item);
+  // La subida tarda: se suma sobre la lista vigente, no sobre la de cuando se eligió el archivo
+  const vigente = useRef({ lista, onChange });
+  useEffect(() => { vigente.current = { lista, onChange }; });
+
+  if (!onChange && !lista.length) return null;
+
+  const subir = async (archivos) => {
+    setError(""); setAviso("");
+    const nuevos = [];
+    const comprimidos = [];
+    const fallos = [];
+    for (const archivo of archivos) {
+      try {
+        if (!/\.pdf$/i.test(archivo.name) && archivo.type !== "application/pdf") throw new Error("Solo se admiten archivos PDF.");
+        if (archivo.size > PDF_ORIGEN_MAX) throw new Error(`Pesa ${pesoTexto(archivo.size)}: divídelo en partes.`);
+        let blob = new Blob([archivo], { type: "application/pdf" });
+        const grande = archivo.size > PDF_MAX;
+        if (grande) {
+          setEstado("Comprimiendo…");
+          const { comprimirPdf } = await import("./comprimirPdf.js");
+          blob = await comprimirPdf(archivo, PDF_MAX, setEstado);
+          comprimidos.push(`${archivo.name}: de ${pesoTexto(archivo.size)} a ${pesoTexto(blob.size)}`);
+        }
+        setEstado("Subiendo…");
+        const url = await uploadFile(`adjuntos/${uid("inf")}.pdf`, blob);
+        nuevos.push({
+          id: uid("adj"), url, nombre: archivo.name, bytes: blob.size, comprimido: grande,
+          usuarioId: usuario?.id || "", sello: `${fmtDate(new Date())} · ${fmtHora(new Date())}`,
+        });
+      } catch (err) {
+        console.error("[adjunto]", err);
+        fallos.push(`${archivo.name}: ${/Storage|fetch/i.test(err.message) ? "no se pudo subir, revisa tu conexión." : err.name === "PasswordException" ? "tiene contraseña y no se puede comprimir." : err.message}`);
+      }
+    }
+    if (nuevos.length) vigente.current.onChange?.([...vigente.current.lista, ...nuevos]);
+    setEstado("");
+    setAviso(comprimidos.length ? `Comprimido (${comprimidos.join("; ")}). Ábrelo y revisa que se lea bien.` : "");
+    setError(fallos.join(" "));
+  };
+
+  return (
+    <Field label={lista.length > 1 ? `Informes adjuntos (${lista.length})` : "Informes adjuntos"}>
+      <div className="space-y-1">
+        {lista.map((a) => (
+          <div key={a.id} className="flex items-center gap-2 border rounded-md px-2 py-1.5 bg-white" style={bLine}>
+            <FileText size={16} color={COLORS.rojo} className="shrink-0" />
+            <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 min-w-0 text-left">
+              <span className="block text-xs font-semibold break-words underline" style={cChar}>{a.nombre || "Informe.pdf"}</span>
+              <span className="block text-[9px]" style={cSlate}>
+                {[a.bytes ? pesoTexto(a.bytes) : "", a.usuarioId ? usuarioNombre(usuarios, a.usuarioId) : "", a.sello].filter(Boolean).join(" · ")}
+              </span>
+            </a>
+            {onChange && (todos || a.usuarioId === usuario?.id) && (
+              <button type="button" title="Quitar archivo" aria-label={`Quitar ${a.nombre}`}
+                onClick={() => { if (window.confirm(`¿Quitar "${a.nombre}"?`)) onChange(lista.filter((x) => x.id !== a.id)); }}>
+                <X size={13} color={COLORS.rojo} />
+              </button>
+            )}
+          </div>
+        ))}
+        {onChange && (
+          <button type="button" onClick={() => inputRef.current?.click()} disabled={!!estado}
+            className="text-xs font-semibold px-3 py-2 rounded-md border border-dashed flex items-center gap-1.5 disabled:opacity-50"
+            style={{ borderColor: COLORS.line, color: COLORS.charcoal }}>
+            <Paperclip size={13} /> {estado || "Adjuntar PDF"}
+          </button>
+        )}
+      </div>
+      {aviso && <p className="text-[10px] mt-1" style={{ color: COLORS.verde }}>{aviso}</p>}
+      {error && <p className="text-[10px] mt-1" style={{ color: COLORS.rojo }}>{error}</p>}
+      <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden"
+        onChange={(e) => {
+          const archivos = [...(e.target.files || [])];
+          e.target.value = "";
+          if (archivos.length) subir(archivos);
+        }} />
+    </Field>
+  );
+}
+
 /* Fotos de evidencia del técnico. Antes era una sola (campo "foto"); ahora
    se guardan en "fotos". En un servicio que viene de una solicitud, "foto"
    es la imagen de la solicitud, así que no cuenta como evidencia. */
@@ -3029,6 +3136,7 @@ function DetalleActividad({ item, data, onClose }) {
       <FotosEvidencia fotos={fotosSolicitudDe(item)} readOnly label="Fotos del solicitante" />
 
       <FotosEvidencia fotos={fotosDe(item)} readOnly />
+      <AdjuntosPDF item={item} usuarios={data.usuarios} />
     </div>
   );
 }
@@ -3108,6 +3216,7 @@ function FichaServicio({ srv, data, costos = true }) {
 
       <FotosEvidencia fotos={fotosSolicitudDe(srv)} readOnly label="Fotos de la solicitud" />
       <FotosEvidencia fotos={fotosDe({ ...srv, tipo: "servicio" })} readOnly />
+      <AdjuntosPDF item={srv} usuarios={data.usuarios} />
 
       <button onClick={pdf} disabled={!!prog}
         className="w-full flex items-center justify-center gap-1.5 text-xs font-semibold py-2 rounded-md text-white disabled:opacity-60"
@@ -4771,6 +4880,7 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial 
 
           <div className="flex flex-col items-end gap-1 shrink-0">
             {fotosSolicitudDe(s).length > 0 && <Camera size={12} color={COLORS.slate} title="Tiene foto" />}
+            <Clip item={s} />
             <button onClick={() => setAbierta(!abierta)} title="Ver toda la información"
               className="opacity-60 hover:opacity-100">
               <Info size={15} color={COLORS.slate} />
@@ -4820,6 +4930,7 @@ function TarjetaSolicitudMia({ s, data, onCalificar, onActualizar, califInicial 
             onChange={(fotos) => onActualizar(patchFotosSolicitud(fotos))} />
 
           <FotosEvidencia fotos={fotosDe(s)} readOnly />
+          <AdjuntosPDF item={s} usuarios={data.usuarios} />
 
           {resolucionDe(s) && (
             <p className="text-xs rounded p-2" style={{ background: COLORS.cream, color: COLORS.charcoal }}>
@@ -5389,6 +5500,7 @@ function TarjetaPendiente({ item, sedes, usuarios, onActivar, onPlanificar, ocul
         <div className="flex items-center gap-1.5 min-w-0">
           <TipoChip tipo={item.tipo} />
           {item.codigo && <span className="text-[10px] font-bold" style={cChar}>{item.codigo}</span>}
+          <Clip item={item} />
         </div>
         <span className="flex items-center gap-1.5 shrink-0">
           <BotonDetalle item={ocultarCosto ? { ...item, ocultarCosto: true } : item} size={12} />
@@ -6546,6 +6658,7 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             <div className="flex items-center gap-1.5 flex-wrap">
               <TipoChip tipo={item.tipo} />
               <span className="text-[10px] font-bold" style={cChar}>{item.codigo}</span>
+              <Clip item={item} />
               {item.criticidad && <Chip color={CRITICIDAD[item.criticidad].color}>{CRITICIDAD[item.criticidad].label}</Chip>}
               {item.cierre === "paliativo" && <Chip color={COLORS.ambar}>Paliativa{item.derivadaCodigo ? ` → ${item.derivadaCodigo}` : ""}</Chip>}
               {item.origenCodigo && <Chip color={COLORS.ambar}>Definitiva de {item.origenCodigo}</Chip>}
@@ -6866,6 +6979,8 @@ function TarjetaActividad({ item, data, acciones, rol = "tecnico", abiertoInicia
             onChange={(fotos) => acciones.updateActividad(item, patchFotosSolicitud(fotos), { sinRegistro: true })} />
           <FotosEvidencia fotos={fotosDe(item)} onChange={(fotos) => acciones.updateActividad(item, patchFotos(item, fotos))}
             carpeta={esPrev ? "ordenes" : esServ ? "servicios" : "solicitudes"} />
+          <AdjuntosPDF item={item} usuarios={data.usuarios} usuario={acciones.usuario} todos={esSupervisor}
+            onChange={rol === "cliente" ? undefined : (adjuntos) => acciones.updateActividad(item, { adjuntos })} />
           <Field label="Bitácora de la orden" hint={corrige ? "Modo corrección: puedes corregir o borrar cada línea." : undefined}>
             <RegistroOrden texto={item.observaciones}
               onEditar={corrige ? (t) => acciones.updateActividad(item, { observaciones: t }, { sinRegistro: true }) : undefined} />
@@ -7906,6 +8021,7 @@ function TarjetaAgenda({ act, data, onEditar, ocultarCosto, verValor, referencia
         <div className="flex items-center gap-1.5 min-w-0">
           <TipoChip tipo={act.tipo} />
           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded text-white shrink-0" style={{ background: sedeColor(data.sedes, act.sedeId) }}>{act.codigo}</span>
+          <Clip item={act} />
         </div>
         <span className="flex items-center gap-1.5 shrink-0">
           <EstadoChip estado={act.estado} />
@@ -8014,6 +8130,7 @@ function ArbolPorSede({ titulo, color, items, sedes, todosLosSedes, onEditar, on
                   <button type="button" disabled={!onEditar} onClick={() => onEditar?.(o)} className="flex-1 min-w-0 text-left text-[10px] leading-tight">
                     <span className="flex items-center gap-1 flex-wrap">
                       <b style={cChar}>{o.codigo}</b>
+                      <Clip item={o} />
                       {nota && <span className="font-semibold" style={{ color: nota === "material listo" ? COLORS.verde : color }}>{nota}</span>}
                       {dias != null && <span style={cSlate}>· {dias === 0 ? "hoy" : `${dias} día${dias === 1 ? "" : "s"}`}</span>}
                       {o.estado === "espera" && (o.fechaProgramada || "") > hoy && <span style={cSlate}>· sigue el {fmtDMY(o.fechaProgramada)}</span>}
@@ -8731,7 +8848,7 @@ function migrarServiciosAOrden(d, autor) {
       // En un servicio que fue solicitud, "foto" es la imagen del solicitante y "fotos" la evidencia
       foto: s.desdeSolicitud ? ((s.fotos || [])[0] || "") : (s.foto || ""), fotos: s.fotos || [],
       fotoSolicitante: s.desdeSolicitud ? (s.foto || "") : "", fotosSolicitante: s.desdeSolicitud && s.foto ? [s.foto] : [],
-      resolucion: s.resolucion || "",
+      resolucion: s.resolucion || "", adjuntos: s.adjuntos || [],
       materiales: [], materialesEstado: "", consumos: s.consumos || [], reprogramaciones: s.reprogramaciones || [], log: s.log || [],
       calificacion: s.calificacion || 0, comentarioCalif: s.comentarioCalif || "",
       serviciosReq: [lineaDesdeSrv(s)],
@@ -9860,6 +9977,7 @@ function VistaActividades({ data, persist, persistYa, user, rol, misSedeIds = []
                   </td>
                   <td className={`${td} font-bold break-words`} style={cChar}>
                     {r.codigo || <span style={cSlate}>—</span>}
+                    {adjuntosDe(r.raw).length > 0 && <span className="block"><Clip item={r.raw} /></span>}
                     {r.origenCodigo && <span className="block text-[7.2px] font-semibold" style={cSlate}>de {r.origenCodigo}</span>}
                   </td>
                   {mostrar("tipo") && (
@@ -10734,6 +10852,7 @@ function DetallePlanAnual({ fila, data }) {
                       : <p className="text-[11px]" style={cSlate}>Sin pasos registrados en esta ejecución.</p>}
                     {o.observaciones && <Field label="Registro de la orden"><RegistroOrden texto={o.observaciones} /></Field>}
                     <FotosEvidencia fotos={fotosDe(o)} readOnly />
+                    <AdjuntosPDF item={o} usuarios={data.usuarios} />
                   </div>
                 )}
               </div>
@@ -12254,6 +12373,7 @@ function exportarActividadesCSV(filas, data, { conValores = true, secciones = SE
     { t: "Tiempo trabajado (min)", v: (r) => r.minutos || "" },
     { t: "Observaciones", sec: "bitacora", opc: true, v: (r) => registroVisible(r.raw?.observaciones) },
     { t: "Resolucion", sec: "bitacora", opc: true, v: (r) => resolucionDe(r.raw || {}) },
+    { t: "Informes adjuntos", opc: true, v: (r) => adjuntosDe(r.raw).map((a) => a.url).join(" ") },
   ].filter((c) => !c.sec || secciones[c.sec]);
   const esc = (v) => {
     const t = String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
@@ -12261,7 +12381,7 @@ function exportarActividadesCSV(filas, data, { conValores = true, secciones = SE
   };
   const valores = filas.map((r) => columnas.map((c) => c.v(r)));
   // Sin contenido en ninguna fila: la columna opcional se quita
-  const cols = columnas.map((c, k) => (!(omitirVacias && c.opc && valores.every((fila) => !String(fila[k] ?? "").trim()))));
+  const cols = columnas.map((c, k) => (!((omitirVacias || c.t === "Informes adjuntos") && c.opc && valores.every((fila) => !String(fila[k] ?? "").trim()))));
   const cab = columnas.filter((_, k) => cols[k]).map((c) => esc(c.t)).join(",");
   const filasCsv = valores.map((fila) => fila.filter((_, k) => cols[k]).map(esc).join(","));
 
@@ -13030,6 +13150,15 @@ async function generarPDF(html, { onProgreso } = {}) {
         const r = n.getBoundingClientRect();
         return [r.top - arriba, r.bottom - arriba];
       }).filter(([t, b]) => b - t > 0 && b - t < hojaCss * 0.95);
+      const enlaces = [...el.querySelectorAll("a.adj")].map((n) => {
+        const r = n.getBoundingClientRect();
+        return { x: r.left - el.getBoundingClientRect().left, y: r.top - arriba, w: r.width, h: r.height, url: n.getAttribute("href") };
+      });
+      const enlazar = (j) => {
+        const f = anchoUtil / ancho;
+        enlaces.filter((l) => l.y >= cortes[j] && l.y < cortes[j + 1])
+          .forEach((l) => pdf.link(margen + l.x * f, margen + (l.y - cortes[j]) * f, l.w * f, l.h * f, { url: l.url }));
+      };
       const enteros = medir(ENTERO);
       const bloques = medir(NO_CORTAR);
       const cortes = [0];
@@ -13052,7 +13181,10 @@ async function generarPDF(html, { onProgreso } = {}) {
       if (hojas <= 4) {
         const lienzo = await html2canvas(el, opciones);
         const s = lienzo.width / ancho;
-        for (let j = 0; j < hojas; j++) ponerHoja(lienzo, cortes[j] * s, Math.min(cortes[j + 1] * s, lienzo.height));
+        for (let j = 0; j < hojas; j++) {
+          ponerHoja(lienzo, cortes[j] * s, Math.min(cortes[j + 1] * s, lienzo.height));
+          enlazar(j);
+        }
         return;
       }
       /* Ventana de un tramo: un contenedor del alto del tramo que recorta, con
@@ -13072,6 +13204,7 @@ async function generarPDF(html, { onProgreso } = {}) {
           const s = lienzo.width / ancho;
           for (let j = k; j < Math.min(k + 4, hojas); j++) {
             ponerHoja(lienzo, (cortes[j] - ini) * s, Math.min((cortes[j + 1] - ini) * s, lienzo.height));
+            enlazar(j);
           }
         }
       } finally {
@@ -13280,6 +13413,7 @@ function construirReporteHTML(items, data, meta, { valorDe, sinValores = false, 
             ${minutosTrabajadosDe(a) > 0 && !sinTiempo ? `<div><span>Tiempo trabajado:</span> ${esc(fmtMin(minutosTrabajadosDe(a)))}</div>` : ""}
           </div>
           ${verBit ? `<div class="box"><h4>Bitácora trabajos</h4>${registro || '<p class="vacio">Sin anotaciones</p>'}</div>` : ""}
+          ${adjuntosDe(a).length ? `<div class="box"><h4>Informes adjuntos</h4>${adjuntosDe(a).map((x) => `<a class="adj" href="${esc(x.url).replace(/"/g, "&quot;")}">${esc(x.nombre || "Informe.pdf")}</a>`).join("")}</div>` : ""}
           ${verMat ? `<div class="box"><h4 class="mat-h"><span>Materiales / servicios</span>${sinValores ? "" : `<span>Total: ${money(costo)}</span>`}</h4>
             ${mat.length ? `<table class="mat"><tbody>${mat.map(([n, c, v]) => `<tr><td>${esc(n)}</td><td class="c">${esc(c)}</td>${sinValores ? "" : `<td class="r">${esc(dinero(v))}</td>`}</tr>`).join("")}</tbody></table>` : '<p class="vacio">Sin materiales ni servicios</p>'}</div>` : ""}
         </div>
@@ -13313,6 +13447,7 @@ tbody tr:nth-child(even){background:#F7F6F3}
 .c{text-align:center}.r{text-align:right}
 .mut{color:#8D939B;font-size:7.5pt}
 .tot{display:flex;justify-content:space-between;padding:6px;background:#F2F0EB;font-weight:bold;font-size:9pt;margin-top:4px}
+.adj{display:block;color:#3B6EA5;text-decoration:underline;font-size:7.5pt;word-break:break-all}
 .det{border:1px solid #D8D4CB;border-radius:2px;padding:10px 12px;margin-bottom:10px;page-break-inside:avoid;break-inside:avoid}
 .det-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
 .tag{color:#fff;font-size:7.5pt;padding:2px 6px;border-radius:2px;text-transform:uppercase;letter-spacing:.05em}
